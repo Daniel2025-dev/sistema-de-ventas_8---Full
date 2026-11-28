@@ -15,6 +15,7 @@ from flet_utils import (
     FieldSpec,
     SimpleCrudModule,
     execute,
+    fetch_all,
     fetch_one,
     fetch_scalar,
     get_company_info,
@@ -138,6 +139,11 @@ class Configuracion:
             self.section_content.content = self.import_tab()
             self.navigation_container.content = self.navigation_bar()
         self.page.update()
+
+    def refresh_import_data(self, _: ft.ControlEvent | None = None) -> None:
+        invalidate_reference_caches()
+        self.import_feedback.value = "Datos actualizados desde Supabase."
+        self._refresh_import_section()
 
     def save_company(self, _: ft.ControlEvent | None = None) -> None:
         values = (
@@ -361,6 +367,64 @@ class Configuracion:
                 worksheet.freeze_panes = "A2"
         return output.getvalue()
 
+    def _build_export_workbook(self) -> bytes:
+        queries = {
+            "inventario": """
+                SELECT inventario.nombre, inventario.proveedor, inventario.precio,
+                       inventario.costo, inventario.stock, inventario.codigo,
+                       inventario.categoria, inventario.sucursal, inventario.estado,
+                       inventario.image_path, inventario.codigo_barras,
+                       inventario.fecha_vencimiento, inventario.lote,
+                       COALESCE(impuestos.nombre, '') AS impuesto,
+                       inventario.impuesto_id
+                FROM inventario
+                LEFT JOIN impuestos ON impuestos.id=inventario.impuesto_id
+                    AND impuestos.organization_id=inventario.organization_id
+                WHERE inventario.organization_id=?
+                ORDER BY inventario.nombre
+            """,
+            "clientes": "SELECT nombre, tipo_id, cedula, celular, direccion, correo FROM clientes WHERE organization_id=? ORDER BY nombre",
+            "proveedores": "SELECT nombre, tipo_id, identificacion, celular, direccion, correo FROM proveedores WHERE organization_id=? ORDER BY nombre",
+            "pedidos": "SELECT numero_pedido, proveedor, producto, cantidad, fecha, hora, precio, costo, fecha_vencimiento, lote FROM pedidos WHERE organization_id=? ORDER BY id",
+        }
+        output = io.BytesIO()
+        templates = self._template_definitions()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            for template_key, template in templates.items():
+                rows = fetch_all(
+                    queries[template_key],
+                    (self.organization_id,),
+                    context=self.context,
+                )
+                dataframe = pd.DataFrame(rows, columns=template["headers"])
+                dataframe.to_excel(
+                    writer,
+                    index=False,
+                    sheet_name=str(template["sheet_name"]),
+                )
+                worksheet = writer.sheets[str(template["sheet_name"])]
+                for index, header in enumerate(template["headers"], start=1):
+                    worksheet.column_dimensions[worksheet.cell(row=1, column=index).column_letter].width = max(len(str(header)) + 4, 14)
+                worksheet.freeze_panes = "A2"
+        return output.getvalue()
+
+    async def export_all_data(self, _: ft.ControlEvent | None = None) -> None:
+        file_name = f"datos_almacen_{datetime.datetime.now():%Y%m%d_%H%M}.xlsx"
+        try:
+            await self.file_picker.save_file(
+                dialog_title="Guardar datos actuales del almacén",
+                file_name=file_name,
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=["xlsx"],
+                src_bytes=self._build_export_workbook(),
+            )
+            self.import_feedback.value = f"Datos exportados: {file_name}"
+            self._notify(self.import_feedback.value)
+        except Exception as error:
+            self.import_feedback.value = f"No se pudieron exportar los datos: {error}"
+            self._notify(self.import_feedback.value, error=True)
+        self._refresh_import_section()
+
     async def download_template(self, template_key: str | None = None) -> None:
         templates = self._template_definitions()
         if template_key:
@@ -398,13 +462,21 @@ class Configuracion:
         if missing:
             raise ValueError(f"Faltan columnas requeridas: {', '.join(missing)}")
 
+    @staticmethod
+    def _excel_text(value: object) -> str:
+        if value is None or pd.isna(value):
+            return ""
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
+        return str(value).strip()
+
     def _prepare_import(self, template_key: str, dataframe: pd.DataFrame) -> tuple[str, list[str], list[tuple]]:
         now = datetime.datetime.now()
         if template_key == "clientes":
             columns = ["nombre", "tipo_id", "cedula", "celular", "direccion", "correo"]
             self._require_columns(dataframe, columns)
             rows = [
-                tuple(str(row[column]).strip() for column in columns)
+                tuple(self._excel_text(row[column]) for column in columns)
                 for _, row in dataframe.iterrows()
                 if str(row["nombre"]).strip()
             ]
@@ -414,7 +486,7 @@ class Configuracion:
             columns = ["nombre", "tipo_id", "identificacion", "celular", "direccion", "correo"]
             self._require_columns(dataframe, columns)
             rows = [
-                tuple(str(row[column]).strip() for column in columns)
+                tuple(self._excel_text(row[column]) for column in columns)
                 for _, row in dataframe.iterrows()
                 if str(row["nombre"]).strip()
             ]
@@ -429,12 +501,12 @@ class Configuracion:
                 if not str(row["numero_pedido"]).strip():
                     continue
                 rows.append((
-                    int(float(row["numero_pedido"])),
+                    self._excel_text(row["numero_pedido"]),
                     str(row["proveedor"]).strip(),
                     str(row["producto"]).strip(),
                     int(float(row["cantidad"])),
-                    str(row.get("fecha", "")).strip() or now.strftime("%d-%m-%Y"),
-                    str(row.get("hora", "")).strip() or now.strftime("%H:%M:%S"),
+                    normalize_expiry_date(row.get("fecha", "")) or now.strftime("%Y-%m-%d"),
+                    self._excel_text(row.get("hora", "")) or now.strftime("%H:%M:%S"),
                     float(row["precio"]) if str(row.get("precio", "")).strip() else 0.0,
                     float(row["costo"]) if str(row.get("costo", "")).strip() else 0.0,
                     normalize_expiry_date(row.get("fecha_vencimiento", "")),
@@ -453,6 +525,7 @@ class Configuracion:
             self._normalize_column(str(row["nombre"])): row["id"]
             for row in impuesto_rows
         }
+        impuesto_ids = {int(row["id"]) for row in impuesto_rows}
         columns = ["nombre", "proveedor", "precio", "costo", "stock", "categoria", "sucursal", "estado", "image_path", "codigo", "codigo_barras", "impuesto_id", "fecha_vencimiento", "lote"]
         rows = []
         for _, row in dataframe.iterrows():
@@ -461,15 +534,22 @@ class Configuracion:
                 continue
             impuesto_name = self._normalize_column(str(row.get("impuesto", "")).strip())
             impuesto_id = None
-            if "impuesto_id" in dataframe.columns and str(row.get("impuesto_id", "")).strip():
-                impuesto_id = int(float(row["impuesto_id"]))
+            raw_tax_id = self._excel_text(row.get("impuesto_id", ""))
+            if raw_tax_id:
+                parsed_tax_id = int(float(raw_tax_id))
+                if parsed_tax_id > 0:
+                    if parsed_tax_id not in impuesto_ids:
+                        raise ValueError(
+                            f"El impuesto_id {parsed_tax_id} no pertenece a este almacén."
+                        )
+                    impuesto_id = parsed_tax_id
             elif impuesto_name:
                 impuesto_id = impuestos.get(impuesto_name)
-            codigo = str(row["codigo"]).strip()
+            codigo = self._excel_text(row["codigo"])
             codigo_barras = (
-                str(row.get("codigo_barras", "")).strip()
-                or str(row.get("codigo_de_barras", "")).strip()
-                or str(row.get("barcode", "")).strip()
+                self._excel_text(row.get("codigo_barras", ""))
+                or self._excel_text(row.get("codigo_de_barras", ""))
+                or self._excel_text(row.get("barcode", ""))
                 or codigo
             )
             rows.append((
@@ -500,9 +580,11 @@ class Configuracion:
             table_name, columns, rows = self._prepare_import(template_key, dataframe)
             imported = self._import_dataframe(table_name, columns, rows)
             self.import_feedback.value = f"{template['title']} importado correctamente: {imported} registros."
+            invalidate_reference_caches()
             self._notify(self.import_feedback.value)
         except Exception as error:
-            self._notify(f"No se pudo importar {str(template['title']).lower()}: {error}", error=True)
+            self.import_feedback.value = f"No se pudo importar {str(template['title']).lower()}: {error}"
+            self._notify(self.import_feedback.value, error=True)
         self._refresh_import_section()
 
     async def import_clientes(self, _: ft.ControlEvent | None = None) -> None:
@@ -553,7 +635,8 @@ class Configuracion:
             self._notify(self.import_feedback.value)
             invalidate_reference_caches()
         except Exception as error:
-            self._notify(f"No se pudo importar el libro completo: {error}", error=True)
+            self.import_feedback.value = f"No se pudo importar el libro completo: {error}"
+            self._notify(self.import_feedback.value, error=True)
         self._refresh_import_section()
 
     def import_tab(self) -> ft.Control:
@@ -567,7 +650,21 @@ class Configuracion:
         )
         return ft.Column(
             [
-                page_title("Importacion Masiva", "Carga archivos Excel por tabla para insertar registros masivos en el sistema."),
+                ft.Row(
+                    [
+                        ft.Container(
+                            expand=True,
+                            content=page_title("Importacion Masiva", "Carga archivos Excel por tabla para insertar registros masivos en el sistema."),
+                        ),
+                        ft.ElevatedButton(
+                            "Actualizar datos",
+                            icon=ft.Icons.REFRESH_ROUNDED,
+                            on_click=self.refresh_import_data,
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    wrap=True,
+                ),
                 stats,
                 shell_card(
                     ft.Column(
@@ -596,6 +693,7 @@ class Configuracion:
                                     ft.ElevatedButton("Importar Proveedor", icon=ft.Icons.LOCAL_SHIPPING_OUTLINED, on_click=self.import_proveedores),
                                     ft.ElevatedButton("Importar Pedidos", icon=ft.Icons.SHOPPING_BAG_OUTLINED, on_click=self.import_pedidos),
                                     ft.ElevatedButton("Descargar Plantillas", icon=ft.Icons.DOWNLOAD_OUTLINED, on_click=self._download_template_handler()),
+                                    ft.ElevatedButton("Exportar datos actuales", icon=ft.Icons.FILE_DOWNLOAD_OUTLINED, on_click=self.export_all_data),
                                 ],
                                 wrap=True,
                             ),
