@@ -255,13 +255,15 @@ class Configuracion:
             .replace("ñ", "n")
         )
 
-    async def _pick_excel_file(self) -> str | None:
+    async def _pick_excel_file(self) -> str | bytes | None:
         try:
             files = await self.file_picker.pick_files(
                 dialog_title="Seleccionar archivo Excel",
                 allowed_extensions=["xlsx", "xls"],
                 file_type=ft.FilePickerFileType.CUSTOM,
                 allow_multiple=False,
+                with_data=True,
+                cancel_upload_on_window_blur=False,
             )
         except Exception as error:
             self._notify(f"No se pudo abrir el selector de archivos: {error}", error=True)
@@ -270,7 +272,14 @@ class Configuracion:
         if not files:
             return None
         selected = files[0]
-        return getattr(selected, "path", None)
+        file_bytes = getattr(selected, "bytes", None)
+        if file_bytes:
+            return file_bytes
+        file_path = getattr(selected, "path", None)
+        if file_path:
+            return file_path
+        self._notify("El navegador no entregó el contenido del archivo seleccionado.", error=True)
+        return None
 
     def _table_count(self, table_name: str) -> int:
         return int(
@@ -296,15 +305,19 @@ class Configuracion:
         with transaction(self.context) as cursor:
             return self._insert_import_rows(cursor, table_name, columns, rows)
 
-    def _read_excel(self, file_path: str) -> pd.DataFrame:
-        if not os.path.exists(file_path):
+    @staticmethod
+    def _excel_source(file_source: str | bytes):
+        return io.BytesIO(file_source) if isinstance(file_source, bytes) else file_source
+
+    def _read_excel(self, file_source: str | bytes) -> pd.DataFrame:
+        if isinstance(file_source, str) and not os.path.exists(file_source):
             raise FileNotFoundError("El archivo seleccionado no existe.")
-        dataframe = pd.read_excel(file_path)
+        dataframe = pd.read_excel(self._excel_source(file_source))
         dataframe.columns = [self._normalize_column(str(column)) for column in dataframe.columns]
         return dataframe.fillna("")
 
-    def _read_excel_sheet(self, file_path: str, sheet_name: str) -> pd.DataFrame:
-        dataframe = pd.read_excel(file_path, sheet_name=sheet_name)
+    def _read_excel_sheet(self, file_source: str | bytes, sheet_name: str) -> pd.DataFrame:
+        dataframe = pd.read_excel(self._excel_source(file_source), sheet_name=sheet_name)
         dataframe.columns = [self._normalize_column(str(column)) for column in dataframe.columns]
         return dataframe.fillna("")
 
@@ -571,12 +584,12 @@ class Configuracion:
         return "inventario", columns, rows
 
     async def _import_single_template(self, template_key: str) -> None:
-        file_path = await self._pick_excel_file()
-        if not file_path:
+        file_source = await self._pick_excel_file()
+        if not file_source:
             return
         template = self._template_definitions()[template_key]
         try:
-            dataframe = self._read_excel(file_path)
+            dataframe = self._read_excel(file_source)
             table_name, columns, rows = self._prepare_import(template_key, dataframe)
             imported = self._import_dataframe(table_name, columns, rows)
             self.import_feedback.value = f"{template['title']} importado correctamente: {imported} registros."
@@ -600,12 +613,12 @@ class Configuracion:
         await self._import_single_template("inventario")
 
     async def import_all_templates(self, _: ft.ControlEvent | None = None) -> None:
-        file_path = await self._pick_excel_file()
-        if not file_path:
+        file_source = await self._pick_excel_file()
+        if not file_source:
             return
         try:
             templates = self._template_definitions()
-            excel_file = pd.ExcelFile(file_path)
+            excel_file = pd.ExcelFile(self._excel_source(file_source))
             available = {
                 self._normalize_column(sheet_name): sheet_name
                 for sheet_name in excel_file.sheet_names
@@ -618,7 +631,7 @@ class Configuracion:
                 if not actual_sheet:
                     missing_sheets.append(str(template["sheet_name"]))
                     continue
-                dataframe = self._read_excel_sheet(file_path, actual_sheet)
+                dataframe = self._read_excel_sheet(file_source, actual_sheet)
                 prepared.append((template_key, *self._prepare_import(template_key, dataframe)))
             if missing_sheets:
                 raise ValueError(f"Faltan hojas: {', '.join(missing_sheets)}")
@@ -650,19 +663,25 @@ class Configuracion:
         )
         return ft.Column(
             [
+                page_title("Importacion Masiva", "Carga archivos Excel por tabla para insertar registros masivos en el sistema."),
                 ft.Row(
                     [
-                        ft.Container(
-                            expand=True,
-                            content=page_title("Importacion Masiva", "Carga archivos Excel por tabla para insertar registros masivos en el sistema."),
-                        ),
                         ft.ElevatedButton(
                             "Actualizar datos",
                             icon=ft.Icons.REFRESH_ROUNDED,
                             on_click=self.refresh_import_data,
                         ),
+                        ft.ElevatedButton(
+                            "Importar todas las plantillas",
+                            icon=ft.Icons.UPLOAD_FILE_OUTLINED,
+                            on_click=self.import_all_templates,
+                        ),
+                        ft.ElevatedButton(
+                            "Exportar datos actuales",
+                            icon=ft.Icons.FILE_DOWNLOAD_OUTLINED,
+                            on_click=self.export_all_data,
+                        ),
                     ],
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     wrap=True,
                 ),
                 stats,
@@ -671,16 +690,6 @@ class Configuracion:
                         [
                             ft.Text("Botones de importacion", size=20, weight=ft.FontWeight.BOLD),
                             ft.Text("Importa una tabla individual o carga el libro completo descargado desde Plantillas Excel. Todos los registros quedan vinculados al almacén de la sesión.", color=PALETTE["muted"]),
-                            ft.Row(
-                                [
-                                    ft.ElevatedButton(
-                                        "Importar todas las plantillas",
-                                        icon=ft.Icons.UPLOAD_FILE_OUTLINED,
-                                        on_click=self.import_all_templates,
-                                    ),
-                                ],
-                                wrap=True,
-                            ),
                             ft.Row(
                                 [
                                     ft.ElevatedButton("Importar Inventario", icon=ft.Icons.INVENTORY_2_OUTLINED, on_click=self.import_inventario),
@@ -693,7 +702,6 @@ class Configuracion:
                                     ft.ElevatedButton("Importar Proveedor", icon=ft.Icons.LOCAL_SHIPPING_OUTLINED, on_click=self.import_proveedores),
                                     ft.ElevatedButton("Importar Pedidos", icon=ft.Icons.SHOPPING_BAG_OUTLINED, on_click=self.import_pedidos),
                                     ft.ElevatedButton("Descargar Plantillas", icon=ft.Icons.DOWNLOAD_OUTLINED, on_click=self._download_template_handler()),
-                                    ft.ElevatedButton("Exportar datos actuales", icon=ft.Icons.FILE_DOWNLOAD_OUTLINED, on_click=self.export_all_data),
                                 ],
                                 wrap=True,
                             ),

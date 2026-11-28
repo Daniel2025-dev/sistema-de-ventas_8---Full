@@ -17,6 +17,28 @@ class ExcelImportIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.module.context = Mock()
         self.module.import_feedback = ft.Text()
 
+    async def test_web_picker_returns_uploaded_bytes_without_local_path(self):
+        content = b"excel-content"
+        self.module.file_picker = Mock()
+        self.module.file_picker.pick_files = AsyncMock(
+            return_value=[
+                ft.FilePickerFile(
+                    id=1,
+                    name="plantillas.xlsx",
+                    size=len(content),
+                    path=None,
+                    bytes=content,
+                )
+            ]
+        )
+
+        selected = await self.module._pick_excel_file()
+
+        self.assertEqual(selected, content)
+        kwargs = self.module.file_picker.pick_files.call_args.kwargs
+        self.assertTrue(kwargs["with_data"])
+        self.assertFalse(kwargs["cancel_upload_on_window_blur"])
+
     def test_insert_rows_always_adds_authenticated_store(self):
         cursor = Mock()
 
