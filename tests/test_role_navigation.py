@@ -47,6 +47,7 @@ class RoleNavigationTests(unittest.TestCase):
     def test_tenant_version_change_discards_every_preloaded_module(self):
         container = self._container("store_admin")
         container._data_version = 7
+        container._allowed_modules = {"ventas"}
         container.view_cache = {"ventas": Mock(), "inventario": Mock(), "clientes": Mock()}
 
         with patch.object(container, "_read_data_version", return_value=8), patch(
@@ -56,6 +57,7 @@ class RoleNavigationTests(unittest.TestCase):
 
         self.assertEqual(container.view_cache, {})
         self.assertEqual(container._data_version, 8)
+        self.assertIsNone(container._allowed_modules)
         self.assertEqual(container.company["nombre"], "La Isi")
 
 

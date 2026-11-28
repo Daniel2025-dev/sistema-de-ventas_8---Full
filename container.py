@@ -342,12 +342,14 @@ class Container:
             return
         if self._data_version is not None and latest != self._data_version:
             self.view_cache.clear()
+            self._allowed_modules = None
             self.company = get_company_info(self.context.organization_id)
         self._data_version = latest
 
     def _data_updated(self) -> None:
         """Discard preloaded views after imports or writes from configuration."""
         self.view_cache.clear()
+        self._allowed_modules = None
         self._data_version = self._read_data_version()
 
     def _company_updated(self) -> None:
