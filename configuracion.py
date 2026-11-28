@@ -36,12 +36,14 @@ class Configuracion:
         user: str | None = None,
         context: TenantContext | None = None,
         on_company_updated: Callable[[], None] | None = None,
+        on_data_updated: Callable[[], None] | None = None,
     ) -> None:
         self.page = page
         self.user = user
         self.context = context
         self.organization_id = context.require_organization() if context else None
         self.on_company_updated = on_company_updated
+        self.on_data_updated = on_data_updated
         self.current_section = "empresa"
         self.navigation_container = ft.Container()
         self.section_content = ft.Container(expand=True)
@@ -142,6 +144,8 @@ class Configuracion:
 
     def refresh_import_data(self, _: ft.ControlEvent | None = None) -> None:
         invalidate_reference_caches()
+        if self.on_data_updated:
+            self.on_data_updated()
         self.import_feedback.value = "Datos actualizados desde Supabase."
         self._refresh_import_section()
 
@@ -594,6 +598,8 @@ class Configuracion:
             imported = self._import_dataframe(table_name, columns, rows)
             self.import_feedback.value = f"{template['title']} importado correctamente: {imported} registros."
             invalidate_reference_caches()
+            if self.on_data_updated:
+                self.on_data_updated()
             self._notify(self.import_feedback.value)
         except Exception as error:
             self.import_feedback.value = f"No se pudo importar {str(template['title']).lower()}: {error}"
@@ -647,6 +653,8 @@ class Configuracion:
             self.import_feedback.value = f"Libro completo importado correctamente. {summary}."
             self._notify(self.import_feedback.value)
             invalidate_reference_caches()
+            if self.on_data_updated:
+                self.on_data_updated()
         except Exception as error:
             self.import_feedback.value = f"No se pudo importar el libro completo: {error}"
             self._notify(self.import_feedback.value, error=True)

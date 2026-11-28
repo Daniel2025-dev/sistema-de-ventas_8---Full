@@ -37,6 +37,7 @@ class Container:
         self.context = context
         self.on_logout = on_logout
         self.company = get_company_info(context.organization_id)
+        self._data_version = self._read_data_version()
         self.active_module = "dashboard"
         self.view_cache: dict[str, ft.Control] = {}
         self._allowed_modules: set[str] | None = None
@@ -127,6 +128,7 @@ class Container:
                 error=True,
             )
             return
+        self._sync_data_version()
         self.active_module = module_name
         selected_index = next(
             index for index, module in enumerate(MODULES) if module[0] == module_name
@@ -313,9 +315,40 @@ class Container:
             "usuarios": lambda: Usuarios(self.page, context=self.context).build(),
             "informacion": lambda: Informacion(self.page, context=self.context).build(),
             "configuracion": lambda: Configuracion(
-                self.page, context=self.context, on_company_updated=self._company_updated
+                self.page,
+                context=self.context,
+                on_company_updated=self._company_updated,
+                on_data_updated=self._data_updated,
             ).build(),
         }
+
+    def _read_data_version(self) -> int | None:
+        try:
+            value = fetch_scalar(
+                "SELECT version FROM organization_data_versions WHERE organization_id=?",
+                (self.context.require_organization(),),
+                default=None,
+                context=self.context,
+            )
+            return int(value) if value is not None else None
+        except Exception:
+            # Local SQLite and a database pending migration keep working; the
+            # explicit import callback still invalidates the current session.
+            return None
+
+    def _sync_data_version(self) -> None:
+        latest = self._read_data_version()
+        if latest is None:
+            return
+        if self._data_version is not None and latest != self._data_version:
+            self.view_cache.clear()
+            self.company = get_company_info(self.context.organization_id)
+        self._data_version = latest
+
+    def _data_updated(self) -> None:
+        """Discard preloaded views after imports or writes from configuration."""
+        self.view_cache.clear()
+        self._data_version = self._read_data_version()
 
     def _company_updated(self) -> None:
         self.company = get_company_info(self.context.organization_id)
@@ -331,6 +364,7 @@ class Container:
 
     def _preload_views(self) -> None:
         """Build screens while the user reads the dashboard, not after a click."""
+        preload_version = self._data_version
         registry = self._module_registry()
         priority = [
             "ventas",
@@ -352,6 +386,10 @@ class Container:
                 continue
             try:
                 prepared = apply_visual_theme(registry[module_name]())
+                # An import or a write from another session may finish while a
+                # screen is being prepared. Never put that stale screen back.
+                if self._read_data_version() != preload_version:
+                    return
                 # A fast user click may have populated it while we were building.
                 self.view_cache.setdefault(module_name, prepared)
             except Exception:

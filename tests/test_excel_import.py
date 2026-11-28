@@ -13,6 +13,7 @@ from configuracion import Configuracion
 class ExcelImportIsolationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.module = Configuracion.__new__(Configuracion)
+        self.module.on_data_updated = Mock()
         self.module.organization_id = "store-los-pinos"
         self.module.context = Mock()
         self.module.import_feedback = ft.Text()
@@ -82,6 +83,7 @@ class ExcelImportIsolationTests(unittest.IsolatedAsyncioTestCase):
                 await self.module.import_all_templates()
 
             self.assertEqual(cursor.executemany.call_count, 4)
+            self.module.on_data_updated.assert_called_once_with()
             for call in cursor.executemany.call_args_list:
                 self.assertEqual(call.args[1][0][0], "store-los-pinos")
             self.assertIn("Libro completo importado correctamente", self.module.import_feedback.value)

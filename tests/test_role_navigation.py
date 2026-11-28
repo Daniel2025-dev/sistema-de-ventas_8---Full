@@ -44,6 +44,20 @@ class RoleNavigationTests(unittest.TestCase):
             ))
             self.assertNotIn("usuarios", DEFAULT_ROLE_MODULES[role_name])
 
+    def test_tenant_version_change_discards_every_preloaded_module(self):
+        container = self._container("store_admin")
+        container._data_version = 7
+        container.view_cache = {"ventas": Mock(), "inventario": Mock(), "clientes": Mock()}
+
+        with patch.object(container, "_read_data_version", return_value=8), patch(
+            "container.get_company_info", return_value={"nombre": "La Isi"}
+        ):
+            container._sync_data_version()
+
+        self.assertEqual(container.view_cache, {})
+        self.assertEqual(container._data_version, 8)
+        self.assertEqual(container.company["nombre"], "La Isi")
+
 
 if __name__ == "__main__":
     unittest.main()
