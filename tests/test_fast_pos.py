@@ -20,6 +20,7 @@ class FastPosTests(unittest.TestCase):
         sales.scan_status = ft.Text()
         sales.scan_input = ft.TextField()
         sales.entry_nombre = ft.Dropdown()
+        sales.entry_cantidad = ft.TextField(value="1")
         sales.product_lookup_by_name = {}
         return sales
 
@@ -48,20 +49,48 @@ class FastPosTests(unittest.TestCase):
         self.assertEqual(first_row.cells[6].content.value, "2")
         self.assertEqual(first_row.cells[8].content.value, "2,000.00")
 
-    def test_quick_sale_charges_exact_total_without_dialog(self):
-        sales = Ventas.__new__(Ventas)
-        sales.caja_abierta = True
-        sales.cart = [{"total": 2500.0}]
-        sales.entry_nombre = ft.Dropdown()
-        sales.selected_cart_index = None
-        sales._sync_selected_product_to_cart = Mock(return_value=None)
-        sales.procesar_pago = Mock()
+    def test_exact_quantity_can_be_applied_after_one_scan(self):
+        sales = self._cart_view()
+        sales._notify = Mock()
+        sales._schedule_scan_focus = Mock()
+        sales._schedule_quantity_focus = Mock()
+        sales.actualizar_stock = Mock()
+        sales.product_lookup_by_name = {
+            "Sal": {"nombre": "Sal", "stock": 100}
+        }
+        sales.cart = [{
+            "factura": 1,
+            "cliente": "Cliente Mostrador",
+            "producto": "Sal",
+            "precio": 500.0,
+            "cantidad": 1,
+            "impuesto": 0.0,
+            "total": 500.0,
+            "costo": 300.0,
+            "manual": False,
+        }]
+        sales.selected_cart_index = 0
+        sales.entry_cantidad.value = "50"
 
-        sales.venta_rapida()
+        sales.aplicar_cantidad()
 
-        sales.procesar_pago.assert_called_once_with(
-            "2500.0", "efectivo", "0", None, mostrar_vuelto=False
-        )
+        self.assertEqual(sales.cart[0]["cantidad"], 50)
+        self.assertEqual(sales.cart[0]["total"], 25000.0)
+        sales._schedule_scan_focus.assert_called_once_with()
+
+    def test_scanner_is_blocked_with_actionable_message_when_register_is_closed(self):
+        sales = self._cart_view()
+        sales.caja_abierta = False
+        sales._scan_busy = False
+        sales.scan_input.value = "7801234567890"
+        sales._notify = Mock()
+
+        sales.escanear_codigo()
+
+        self.assertEqual(sales.cart, [])
+        self.assertEqual(sales.scan_input.value, "")
+        self.assertIn("Abrir caja", sales.scan_status.value)
+        sales._notify.assert_called_once()
 
     def test_sales_history_is_aggregated_and_limited_in_database(self):
         sales = Ventas.__new__(Ventas)

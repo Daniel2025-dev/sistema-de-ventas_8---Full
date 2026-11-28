@@ -87,9 +87,12 @@ class Ventas:
         self.entry_cantidad = ft.TextField(
             label="Cantidad",
             value="1",
+            hint_text="Escriba la cantidad y presione Enter",
             border_radius=16,
             filled=True,
             bgcolor=PALETTE["surface_alt"],
+            keyboard_type=ft.KeyboardType.NUMBER,
+            on_submit=self.aplicar_cantidad,
         )
         self.label_stock = ft.Text("Stock: -", color=PALETTE["muted"])
         self.label_numero_factura = ft.Text(str(self.numero_factura), size=18, weight=ft.FontWeight.BOLD)
@@ -98,7 +101,7 @@ class Ventas:
             size=22,
             weight=ft.FontWeight.BOLD,
         )
-        self.estado_caja = ft.Text("", color=PALETTE["muted"])
+        self.estado_caja = ft.Text("", weight=ft.FontWeight.BOLD)
         self.invoice_filter = ft.TextField(label="Factura", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
         self.client_filter = ft.TextField(label="Cliente", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
 
@@ -474,6 +477,12 @@ class Ventas:
     def escanear_codigo(self, _: ft.ControlEvent | None = None) -> None:
         if self._scan_busy:
             return
+        if not self.caja_abierta:
+            self.scan_input.value = ""
+            self.scan_status.value = "Caja cerrada. Pulse Abrir caja para comenzar a vender."
+            self.page.update(self.scan_input, self.scan_status)
+            self._notify("La caja está cerrada. Pulse Abrir caja antes de escanear productos.", error=True)
+            return
         self._scan_busy = True
         barcode = self._normalize_code(self.scan_input.value)
 
@@ -501,13 +510,36 @@ class Ventas:
             self._schedule_scan_focus()
             return
         cart_index = self._find_cart_item_index(cliente, product["nombre"])
+        self.selected_cart_index = cart_index
         self.scan_status.value = (
-            f"Agregado: {product['nombre']} · escanee el siguiente producto."
+            f"Agregado: {product['nombre']} · cantidad {self.cart[cart_index]['cantidad']}. Escanee el siguiente."
         )
         self.scan_input.value = ""
-        self.entry_cantidad.value = "1"
-        self.refresh_cart(changed_index=cart_index)
+        self.entry_cantidad.value = str(self.cart[cart_index]["cantidad"])
+        self.refresh_cart()
         self._scan_busy = False
+        self._schedule_scan_focus()
+
+    def aplicar_cantidad(self, _: ft.ControlEvent | None = None) -> None:
+        """Set the exact quantity of the selected scanned/cart line."""
+        if self.selected_cart_index is None or not (0 <= self.selected_cart_index < len(self.cart)):
+            if self.entry_nombre.value:
+                self.agregar_articulo()
+                return
+            self._notify("Escanee o seleccione un producto del carrito antes de cambiar la cantidad.", error=True)
+            self._schedule_scan_focus()
+            return
+        cantidad = self._entry_quantity()
+        if cantidad is None:
+            self._schedule_quantity_focus()
+            return
+        if not self._set_cart_item_quantity(self.selected_cart_index, cantidad):
+            self._schedule_quantity_focus()
+            return
+        item = self.cart[self.selected_cart_index]
+        self.scan_status.value = f"Cantidad actualizada: {item['producto']} · {cantidad} unidades."
+        self.refresh_cart()
+        self._schedule_scan_focus()
 
     def productos_no_registrados(self, _: ft.ControlEvent | None = None) -> None:
         if not self.entry_cliente.value:
@@ -618,7 +650,8 @@ class Ventas:
 
     def seleccionar_cart(self, index: int) -> None:
         self.selected_cart_index = index
-        self.page.update()
+        self.entry_cantidad.value = str(self.cart[index]["cantidad"])
+        self.refresh_cart()
 
     def eliminar_articulo(self, _: ft.ControlEvent | None = None) -> None:
         if self.selected_cart_index is None:
@@ -626,44 +659,17 @@ class Ventas:
             return
         self.cart.pop(self.selected_cart_index)
         self.selected_cart_index = None
+        self.entry_cantidad.value = "1"
         self.refresh_cart()
-
-    def editar_articulo(self, _: ft.ControlEvent | None = None) -> None:
-        if self.selected_cart_index is None:
-            self._notify("Seleccione un item del carrito para editar.", error=True)
-            return
-        item = self.cart[self.selected_cart_index]
-        cantidad = ft.TextField(label="Nueva cantidad", value=str(item["cantidad"]), border_radius=14)
-
-        def guardar(event: ft.ControlEvent) -> None:
-            try:
-                nueva_cantidad = int(float(cantidad.value or "0"))
-            except ValueError:
-                close_dialog(self.page, dialog)
-                self._notify("Cantidad invalida.", error=True)
-                return
-            if not self._set_cart_item_quantity(self.selected_cart_index, nueva_cantidad):
-                close_dialog(self.page, dialog)
-                return
-            close_dialog(self.page, dialog)
-            self.refresh_cart()
-
-        dialog = ft.AlertDialog(
-            modal=True,
-            title=ft.Text("Editar cantidad"),
-            content=cantidad,
-            actions=[
-                ft.TextButton("Cancelar", on_click=lambda event: close_dialog(self.page, dialog)),
-                ft.ElevatedButton("Guardar", on_click=guardar),
-            ],
-        )
-        show_dialog(self.page, dialog)
+        self._schedule_scan_focus()
 
     def limpiar_lista(self, _: ft.ControlEvent | None = None) -> None:
         self.cart.clear()
         self.selected_cart_index = None
         self.scan_status.value = "Carrito limpio. Puede volver a escanear productos."
+        self.entry_cantidad.value = "1"
         self.refresh_cart()
+        self._schedule_scan_focus()
 
     def calcular_precio_total(self) -> float:
         return sum(item["total"] for item in self.cart)
@@ -782,16 +788,29 @@ class Ventas:
         self.caja_abierta = caja is not None
         self.monto_total_ventas = float(caja["total_ventas_acumuladas"]) if caja else 0.0
         self.estado_caja.value = (
-            f"Caja abierta · ventas acumuladas {self._money(self.monto_total_ventas)}"
+            f"● CAJA ABIERTA · Puede escanear y cobrar · Ventas {self._money(self.monto_total_ventas)}"
             if caja
-            else "Caja cerrada"
+            else "● CAJA CERRADA · Pulse “Abrir caja” antes de comenzar una venta"
+        )
+        self.estado_caja.color = PALETTE["secondary"] if caja else PALETTE["danger"]
+        self.scan_status.value = (
+            "Caja abierta. Pase el lector y presione Enter."
+            if caja
+            else "Caja cerrada. Abra la caja para habilitar el lector y el cobro."
         )
         self.page.update()
+        if caja:
+            self._schedule_scan_focus()
 
     def _mostrar_vuelto(self, factura: int, total_venta: float, monto_pagado: float, cambio: float, metodo_pago: str) -> None:
         def aceptar(event: ft.ControlEvent) -> None:
             close_dialog(self.page, dialog)
             self._schedule_scan_focus()
+
+        def imprimir(event: ft.ControlEvent) -> None:
+            close_dialog(self.page, dialog)
+            self.selected_invoice = factura
+            self.generar_voucher()
 
         dialog = ft.AlertDialog(
             modal=True,
@@ -817,6 +836,11 @@ class Ventas:
                 ),
             ),
             actions=[
+                ft.OutlinedButton(
+                    "Imprimir ticket 80 mm",
+                    icon=ft.Icons.RECEIPT_LONG_OUTLINED,
+                    on_click=imprimir,
+                ),
                 ft.ElevatedButton("Aceptar", on_click=aceptar),
             ],
         )
@@ -833,7 +857,7 @@ class Ventas:
         if not self.caja_abierta:
             if dialog:
                 close_dialog(self.page, dialog)
-            self._notify("La caja no esta abierta.", error=True)
+            self._notify("La caja está cerrada. Pulse Abrir caja antes de cobrar.", error=True)
             return
         try:
             monto_pagado = float(monto or "0")
@@ -955,7 +979,7 @@ class Ventas:
         self.refresh_cart()
         self.monto_total_ventas += total_venta
         self.estado_caja.value = (
-            f"Caja abierta · ventas acumuladas {self._money(self.monto_total_ventas)}"
+            f"● CAJA ABIERTA · Puede escanear y cobrar · Ventas {self._money(self.monto_total_ventas)}"
         )
         self.page.run_thread(self.refresh_sales)
         if mostrar_vuelto:
@@ -966,28 +990,10 @@ class Ventas:
             )
         self._schedule_scan_focus()
 
-    def venta_rapida(self, _: ft.ControlEvent | None = None) -> None:
-        if not self.caja_abierta:
-            self._notify("La caja no esta abierta.", error=True)
-            self._schedule_scan_focus()
-            return
-
-        synced_index = self._sync_selected_product_to_cart()
-        if self.entry_nombre.value and synced_index is None:
-            self._schedule_quantity_focus()
-            return
-
-        if not self.cart:
-            self._notify("No hay productos seleccionados para cobrar.", error=True)
-            self._schedule_scan_focus()
-            return
-
-        if synced_index is not None:
-            self.refresh_cart(changed_index=synced_index)
-        total = round(self.calcular_precio_total(), 2)
-        self.procesar_pago(str(total), "efectivo", "0", None, mostrar_vuelto=False)
-
     def realizar_pago(self, _: ft.ControlEvent | None = None) -> None:
+        if not self.caja_abierta:
+            self._notify("La caja está cerrada. Pulse Abrir caja antes de cobrar.", error=True)
+            return
         synced_index = self._sync_selected_product_to_cart()
         if self.entry_nombre.value and synced_index is None:
             self._schedule_quantity_focus()
@@ -1018,6 +1024,15 @@ class Ventas:
                 ft.dropdown.Option("transferencia"),
             ],
         )
+        def confirmar_pago(_: ft.ControlEvent | None = None) -> None:
+            self.procesar_pago(
+                monto.value or "0",
+                metodo_pago.value or "",
+                descuento.value or "0",
+                dialog,
+            )
+
+        monto.on_submit = confirmar_pago
         dialog = ft.AlertDialog(
             modal=True,
             title=ft.Text("Realizar pago"),
@@ -1036,8 +1051,9 @@ class Ventas:
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda event: close_dialog(self.page, dialog)),
                 ft.ElevatedButton(
-                    "Confirmar",
-                    on_click=lambda event: self.procesar_pago(monto.value or "0", metodo_pago.value or "", descuento.value or "0", dialog),
+                    "Cobrar ahora",
+                    icon=ft.Icons.PAYMENTS_OUTLINED,
+                    on_click=confirmar_pago,
                 ),
             ],
         )
@@ -1129,13 +1145,19 @@ class Ventas:
             return
 
         company = get_company_info(self.organization_id)
-        total = sum(float(row["total"] or 0) for row in detalles)
+        subtotal = sum(float(row["total"] or 0) for row in detalles)
+        operation = fetch_one(
+            "SELECT total, payment_method FROM sale_operations WHERE factura=? AND organization_id=?",
+            (self.selected_invoice, self.organization_id),
+        )
+        total = float(operation["total"]) if operation else subtotal
+        descuento = max(0.0, subtotal - total)
         impuesto = sum(float(row["impuesto"] or 0) for row in detalles)
         cliente = str(detalles[0]["cliente"] or "")
         fecha = str(detalles[0]["fecha"] or "")
         hora = str(detalles[0]["hora"] or "")
         cajero = str(detalles[0]["cajero"] or "")
-        medio_pago = str(detalles[0]["medio_pago"] or "")
+        medio_pago = str((operation or {}).get("payment_method") or detalles[0]["medio_pago"] or "")
 
         voucher_dir = Path("vouchers")
         voucher_dir.mkdir(exist_ok=True)
@@ -1144,8 +1166,12 @@ class Ventas:
         width = 80 * mm
         line_height = 4.2 * mm
         detail_lines = sum(max(1, len(self._wrap_text(row["producto"], 24))) + 1 for row in detalles)
-        height = max(150 * mm, (34 + detail_lines * 2) * line_height)
+        # One narrow PDF page works with common 80 mm thermal/Zebra drivers;
+        # 58 mm drivers can use their standard "fit to printable area" option.
+        height = max(90 * mm, (28 + detail_lines * 2) * line_height)
         doc = canvas.Canvas(str(pdf_path), pagesize=(width, height))
+        doc.setTitle(f"Ticket venta {self.selected_invoice}")
+        doc.setSubject("Comprobante térmico POS 80 mm")
         y = height - 8 * mm
 
         def center(text: str, size: int = 9, bold: bool = False) -> None:
@@ -1204,10 +1230,15 @@ class Ventas:
         y -= 1 * mm
         doc.line(5 * mm, y, width - 5 * mm, y)
         y -= line_height
-        right("Impuesto", impuesto)
+        right("Subtotal", subtotal)
+        right("Impuesto incluido", impuesto)
+        if descuento:
+            right("Descuento", descuento)
         right("TOTAL", total, size=10, bold=True)
         y -= 3 * mm
         center("Gracias por su compra", size=9, bold=True)
+        center("Conserve este comprobante", size=7)
+        doc.showPage()
         doc.save()
 
         remote_url = None
@@ -1394,10 +1425,30 @@ class Ventas:
                 self.label_stock,
                 ft.Row(
                     [
-                        ft.ElevatedButton("Agregar", icon=ft.Icons.ADD_SHOPPING_CART, on_click=self.agregar_articulo),
-                        ft.OutlinedButton("Editar", icon=ft.Icons.EDIT_OUTLINED, on_click=self.editar_articulo),
-                        ft.OutlinedButton("Eliminar", icon=ft.Icons.DELETE_OUTLINE, on_click=self.eliminar_articulo),
-                        ft.OutlinedButton("Limpiar", icon=ft.Icons.CLEANING_SERVICES_OUTLINED, on_click=self.limpiar_lista),
+                        ft.ElevatedButton(
+                            "Agregar seleccionado",
+                            icon=ft.Icons.ADD_SHOPPING_CART,
+                            tooltip="Agrega el producto elegido manualmente",
+                            on_click=self.agregar_articulo,
+                        ),
+                        ft.OutlinedButton(
+                            "Aplicar cantidad",
+                            icon=ft.Icons.FORMAT_LIST_NUMBERED,
+                            tooltip="Asigna al producto seleccionado la cantidad escrita; también funciona con Enter",
+                            on_click=self.aplicar_cantidad,
+                        ),
+                        ft.OutlinedButton(
+                            "Quitar",
+                            icon=ft.Icons.REMOVE_SHOPPING_CART_OUTLINED,
+                            tooltip="Quita la línea seleccionada del carrito",
+                            on_click=self.eliminar_articulo,
+                        ),
+                        ft.OutlinedButton(
+                            "Vaciar carrito",
+                            icon=ft.Icons.CLEANING_SERVICES_OUTLINED,
+                            tooltip="Elimina todos los productos de la venta actual",
+                            on_click=self.limpiar_lista,
+                        ),
                     ],
                     wrap=True,
                 ),
@@ -1409,33 +1460,24 @@ class Ventas:
                     ],
                     wrap=True,
                 ),
-                self.estado_caja,
+                ft.Container(
+                    padding=12,
+                    border_radius=14,
+                    bgcolor=PALETTE["surface_alt"],
+                    content=self.estado_caja,
+                ),
                 self.label_precio_total,
-                ft.Row(
-                    [
-                        ft.ElevatedButton(
-                            "Pagar",
-                            icon=ft.Icons.PAYMENTS_OUTLINED,
-                            on_click=self.realizar_pago,
-                            style=ft.ButtonStyle(
-                                shape=ft.RoundedRectangleBorder(radius=16),
-                                bgcolor=PALETTE["secondary"],
-                                color=ft.Colors.WHITE,
-                            ),
-                        ),
-                        ft.ElevatedButton(
-                            "Venta rapida",
-                            icon=ft.Icons.FLASH_ON_OUTLINED,
-                            tooltip="Cobra el total exacto en efectivo",
-                            on_click=self.venta_rapida,
-                            style=ft.ButtonStyle(
-                                shape=ft.RoundedRectangleBorder(radius=16),
-                                bgcolor=PALETTE["accent"],
-                                color=ft.Colors.WHITE,
-                            ),
-                        ),
-                    ],
-                    wrap=True,
+                ft.ElevatedButton(
+                    "Pagar rápido",
+                    icon=ft.Icons.POINT_OF_SALE_ROUNDED,
+                    tooltip="Abre el cobro con el total listo; Enter confirma el monto",
+                    on_click=self.realizar_pago,
+                    style=ft.ButtonStyle(
+                        shape=ft.RoundedRectangleBorder(radius=16),
+                        bgcolor=PALETTE["secondary"],
+                        color=ft.Colors.WHITE,
+                        padding=ft.Padding.symmetric(horizontal=24, vertical=18),
+                    ),
                 ),
             ],
             spacing=14,
@@ -1466,7 +1508,12 @@ class Ventas:
                     [
                         ft.OutlinedButton("Ver detalle", on_click=self.ver_detalle_factura),
                         ft.OutlinedButton("Anular factura", on_click=self.anular_factura),
-                        ft.OutlinedButton("Voucher", icon=ft.Icons.RECEIPT_LONG_OUTLINED, on_click=self.generar_voucher),
+                        ft.OutlinedButton(
+                            "Imprimir ticket 80 mm",
+                            icon=ft.Icons.RECEIPT_LONG_OUTLINED,
+                            tooltip="Genera un PDF térmico compatible con impresoras POS y controladores Zebra",
+                            on_click=self.generar_voucher,
+                        ),
                     ],
                     wrap=True,
                 ),
