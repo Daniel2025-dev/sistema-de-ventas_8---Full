@@ -6,6 +6,7 @@ from typing import Callable
 import flet as ft
 import pandas as pd
 
+from database import transaction
 from flet_utils import (
     DB_NAME,
     DEFAULT_COMPANY_LOGO,
@@ -16,7 +17,6 @@ from flet_utils import (
     execute,
     fetch_one,
     fetch_scalar,
-    get_connection,
     get_company_info,
     image_base64,
     invalidate_reference_caches,
@@ -267,23 +267,38 @@ class Configuracion:
         return getattr(selected, "path", None)
 
     def _table_count(self, table_name: str) -> int:
-        return int(fetch_scalar(f"SELECT COUNT(*) FROM {table_name}", default=0))
+        return int(
+            fetch_scalar(
+                f"SELECT COUNT(*) FROM {table_name} WHERE organization_id=?",
+                (self.organization_id,),
+                default=0,
+                context=self.context,
+            )
+        )
+
+    def _insert_import_rows(self, cursor, table_name: str, columns: list[str], rows: list[tuple]) -> int:
+        tenant_columns = ["organization_id", *columns]
+        tenant_rows = [(self.organization_id, *row) for row in rows]
+        placeholders = ", ".join("?" for _ in tenant_columns)
+        cursor.executemany(
+            f"INSERT INTO {table_name} ({', '.join(tenant_columns)}) VALUES ({placeholders})",
+            tenant_rows,
+        )
+        return len(rows)
 
     def _import_dataframe(self, table_name: str, columns: list[str], rows: list[tuple]) -> int:
-        placeholders = ", ".join("?" for _ in columns)
-        with get_connection() as connection:
-            cursor = connection.cursor()
-            cursor.executemany(
-                f"INSERT INTO {table_name} ({', '.join(columns)}) VALUES ({placeholders})",
-                rows,
-            )
-            connection.commit()
-        return len(rows)
+        with transaction(self.context) as cursor:
+            return self._insert_import_rows(cursor, table_name, columns, rows)
 
     def _read_excel(self, file_path: str) -> pd.DataFrame:
         if not os.path.exists(file_path):
             raise FileNotFoundError("El archivo seleccionado no existe.")
         dataframe = pd.read_excel(file_path)
+        dataframe.columns = [self._normalize_column(str(column)) for column in dataframe.columns]
+        return dataframe.fillna("")
+
+    def _read_excel_sheet(self, file_path: str, sheet_name: str) -> pd.DataFrame:
+        dataframe = pd.read_excel(file_path, sheet_name=sheet_name)
         dataframe.columns = [self._normalize_column(str(column)) for column in dataframe.columns]
         return dataframe.fillna("")
 
@@ -377,170 +392,168 @@ class Configuracion:
 
         return handler
 
-    async def import_clientes(self, _: ft.ControlEvent | None = None) -> None:
-        file_path = await self._pick_excel_file()
-        if not file_path:
-            return
-        try:
-            dataframe = self._read_excel(file_path)
-            required = ["nombre", "tipo_id", "cedula", "celular", "direccion", "correo"]
-            missing = [column for column in required if column not in dataframe.columns]
-            if missing:
-                raise ValueError(f"Faltan columnas requeridas: {', '.join(missing)}")
+    @staticmethod
+    def _require_columns(dataframe: pd.DataFrame, required: list[str]) -> None:
+        missing = [column for column in required if column not in dataframe.columns]
+        if missing:
+            raise ValueError(f"Faltan columnas requeridas: {', '.join(missing)}")
+
+    def _prepare_import(self, template_key: str, dataframe: pd.DataFrame) -> tuple[str, list[str], list[tuple]]:
+        now = datetime.datetime.now()
+        if template_key == "clientes":
+            columns = ["nombre", "tipo_id", "cedula", "celular", "direccion", "correo"]
+            self._require_columns(dataframe, columns)
             rows = [
-                (
-                    str(row["nombre"]).strip(),
-                    str(row["tipo_id"]).strip(),
-                    str(row["cedula"]).strip(),
-                    str(row["celular"]).strip(),
-                    str(row["direccion"]).strip(),
-                    str(row["correo"]).strip(),
-                )
+                tuple(str(row[column]).strip() for column in columns)
                 for _, row in dataframe.iterrows()
                 if str(row["nombre"]).strip()
             ]
-            imported = self._import_dataframe("clientes", required, rows)
-            self.import_feedback.value = f"Clientes importados correctamente: {imported} registros."
-            self._notify(self.import_feedback.value)
-        except Exception as error:
-            self._notify(f"No se pudo importar clientes: {error}", error=True)
-        self._refresh_import_section()
+            return "clientes", columns, rows
 
-    async def import_proveedores(self, _: ft.ControlEvent | None = None) -> None:
-        file_path = await self._pick_excel_file()
-        if not file_path:
-            return
-        try:
-            dataframe = self._read_excel(file_path)
-            required = ["nombre", "tipo_id", "identificacion", "celular", "direccion", "correo"]
-            missing = [column for column in required if column not in dataframe.columns]
-            if missing:
-                raise ValueError(f"Faltan columnas requeridas: {', '.join(missing)}")
+        if template_key == "proveedores":
+            columns = ["nombre", "tipo_id", "identificacion", "celular", "direccion", "correo"]
+            self._require_columns(dataframe, columns)
             rows = [
-                (
-                    str(row["nombre"]).strip(),
-                    str(row["tipo_id"]).strip(),
-                    str(row["identificacion"]).strip(),
-                    str(row["celular"]).strip(),
-                    str(row["direccion"]).strip(),
-                    str(row["correo"]).strip(),
-                )
+                tuple(str(row[column]).strip() for column in columns)
                 for _, row in dataframe.iterrows()
                 if str(row["nombre"]).strip()
             ]
-            imported = self._import_dataframe("proveedores", required, rows)
-            self.import_feedback.value = f"Proveedores importados correctamente: {imported} registros."
-            self._notify(self.import_feedback.value)
-        except Exception as error:
-            self._notify(f"No se pudo importar proveedores: {error}", error=True)
-        self._refresh_import_section()
+            return "proveedores", columns, rows
 
-    async def import_pedidos(self, _: ft.ControlEvent | None = None) -> None:
-        file_path = await self._pick_excel_file()
-        if not file_path:
-            return
-        try:
-            dataframe = self._read_excel(file_path)
+        if template_key == "pedidos":
             required = ["numero_pedido", "proveedor", "producto", "cantidad"]
-            missing = [column for column in required if column not in dataframe.columns]
-            if missing:
-                raise ValueError(f"Faltan columnas requeridas: {', '.join(missing)}")
-            now = datetime.datetime.now()
+            self._require_columns(dataframe, required)
+            columns = ["numero_pedido", "proveedor", "producto", "cantidad", "fecha", "hora", "precio", "costo", "fecha_vencimiento", "lote"]
             rows = []
             for _, row in dataframe.iterrows():
                 if not str(row["numero_pedido"]).strip():
                     continue
-                rows.append(
-                    (
-                        int(float(row["numero_pedido"])),
-                        str(row["proveedor"]).strip(),
-                        str(row["producto"]).strip(),
-                        int(float(row["cantidad"])),
-                        str(row["fecha"]).strip() or now.strftime("%d-%m-%Y"),
-                        str(row["hora"]).strip() or now.strftime("%H:%M:%S"),
-                        float(row["precio"]) if str(row.get("precio", "")).strip() else 0.0,
-                        float(row["costo"]) if str(row.get("costo", "")).strip() else 0.0,
-                        normalize_expiry_date(row.get("fecha_vencimiento", "")),
-                        str(row.get("lote", "")).strip(),
-                    )
-                )
-            imported = self._import_dataframe(
-                "pedidos",
-                ["numero_pedido", "proveedor", "producto", "cantidad", "fecha", "hora", "precio", "costo", "fecha_vencimiento", "lote"],
-                rows,
+                rows.append((
+                    int(float(row["numero_pedido"])),
+                    str(row["proveedor"]).strip(),
+                    str(row["producto"]).strip(),
+                    int(float(row["cantidad"])),
+                    str(row.get("fecha", "")).strip() or now.strftime("%d-%m-%Y"),
+                    str(row.get("hora", "")).strip() or now.strftime("%H:%M:%S"),
+                    float(row["precio"]) if str(row.get("precio", "")).strip() else 0.0,
+                    float(row["costo"]) if str(row.get("costo", "")).strip() else 0.0,
+                    normalize_expiry_date(row.get("fecha_vencimiento", "")),
+                    str(row.get("lote", "")).strip(),
+                ))
+            return "pedidos", columns, rows
+
+        required = ["nombre", "proveedor", "precio", "costo", "stock", "codigo"]
+        self._require_columns(dataframe, required)
+        with transaction(self.context) as cursor:
+            impuesto_rows = cursor.execute(
+                "SELECT id, nombre FROM impuestos WHERE organization_id=?",
+                (self.organization_id,),
+            ).fetchall()
+        impuestos = {
+            self._normalize_column(str(row["nombre"])): row["id"]
+            for row in impuesto_rows
+        }
+        columns = ["nombre", "proveedor", "precio", "costo", "stock", "categoria", "sucursal", "estado", "image_path", "codigo", "codigo_barras", "impuesto_id", "fecha_vencimiento", "lote"]
+        rows = []
+        for _, row in dataframe.iterrows():
+            nombre = str(row["nombre"]).strip()
+            if not nombre:
+                continue
+            impuesto_name = self._normalize_column(str(row.get("impuesto", "")).strip())
+            impuesto_id = None
+            if "impuesto_id" in dataframe.columns and str(row.get("impuesto_id", "")).strip():
+                impuesto_id = int(float(row["impuesto_id"]))
+            elif impuesto_name:
+                impuesto_id = impuestos.get(impuesto_name)
+            codigo = str(row["codigo"]).strip()
+            codigo_barras = (
+                str(row.get("codigo_barras", "")).strip()
+                or str(row.get("codigo_de_barras", "")).strip()
+                or str(row.get("barcode", "")).strip()
+                or codigo
             )
-            self.import_feedback.value = f"Pedidos importados correctamente: {imported} registros."
+            rows.append((
+                nombre,
+                str(row["proveedor"]).strip(),
+                float(row["precio"]),
+                float(row["costo"]),
+                int(float(row["stock"])),
+                str(row.get("categoria", "")).strip(),
+                str(row.get("sucursal", "")).strip(),
+                str(row.get("estado", "")).strip() or "Activo",
+                str(row.get("image_path", "")).strip(),
+                codigo,
+                codigo_barras,
+                impuesto_id,
+                normalize_expiry_date(row.get("fecha_vencimiento", "")),
+                str(row.get("lote", "")).strip(),
+            ))
+        return "inventario", columns, rows
+
+    async def _import_single_template(self, template_key: str) -> None:
+        file_path = await self._pick_excel_file()
+        if not file_path:
+            return
+        template = self._template_definitions()[template_key]
+        try:
+            dataframe = self._read_excel(file_path)
+            table_name, columns, rows = self._prepare_import(template_key, dataframe)
+            imported = self._import_dataframe(table_name, columns, rows)
+            self.import_feedback.value = f"{template['title']} importado correctamente: {imported} registros."
             self._notify(self.import_feedback.value)
         except Exception as error:
-            self._notify(f"No se pudo importar pedidos: {error}", error=True)
+            self._notify(f"No se pudo importar {str(template['title']).lower()}: {error}", error=True)
         self._refresh_import_section()
 
+    async def import_clientes(self, _: ft.ControlEvent | None = None) -> None:
+        await self._import_single_template("clientes")
+
+    async def import_proveedores(self, _: ft.ControlEvent | None = None) -> None:
+        await self._import_single_template("proveedores")
+
+    async def import_pedidos(self, _: ft.ControlEvent | None = None) -> None:
+        await self._import_single_template("pedidos")
+
     async def import_inventario(self, _: ft.ControlEvent | None = None) -> None:
+        await self._import_single_template("inventario")
+
+    async def import_all_templates(self, _: ft.ControlEvent | None = None) -> None:
         file_path = await self._pick_excel_file()
         if not file_path:
             return
         try:
-            dataframe = self._read_excel(file_path)
-            required = ["nombre", "proveedor", "precio", "costo", "stock", "codigo"]
-            missing = [column for column in required if column not in dataframe.columns]
-            if missing:
-                raise ValueError(f"Faltan columnas requeridas: {', '.join(missing)}")
-            with get_connection() as connection:
-                cursor = connection.cursor()
-                cursor.execute("SELECT id, nombre FROM impuestos")
-                impuesto_rows = cursor.fetchall()
-            impuestos = {
-                self._normalize_column(str(row["nombre"])): row["id"]
-                for row in impuesto_rows
+            templates = self._template_definitions()
+            excel_file = pd.ExcelFile(file_path)
+            available = {
+                self._normalize_column(sheet_name): sheet_name
+                for sheet_name in excel_file.sheet_names
             }
-
-            rows = []
-            for _, row in dataframe.iterrows():
-                nombre = str(row["nombre"]).strip()
-                if not nombre:
+            prepared = []
+            missing_sheets = []
+            for template_key, template in templates.items():
+                normalized_sheet = self._normalize_column(str(template["sheet_name"]))
+                actual_sheet = available.get(normalized_sheet)
+                if not actual_sheet:
+                    missing_sheets.append(str(template["sheet_name"]))
                     continue
-                impuesto_name = self._normalize_column(str(row.get("impuesto", "")).strip())
-                impuesto_id = None
-                if "impuesto_id" in dataframe.columns and str(row.get("impuesto_id", "")).strip():
-                    impuesto_id = int(float(row["impuesto_id"]))
-                elif impuesto_name:
-                    impuesto_id = impuestos.get(impuesto_name)
+                dataframe = self._read_excel_sheet(file_path, actual_sheet)
+                prepared.append((template_key, *self._prepare_import(template_key, dataframe)))
+            if missing_sheets:
+                raise ValueError(f"Faltan hojas: {', '.join(missing_sheets)}")
 
-                codigo = str(row["codigo"]).strip()
-                codigo_barras = (
-                    str(row.get("codigo_barras", "")).strip()
-                    or str(row.get("codigo_de_barras", "")).strip()
-                    or str(row.get("barcode", "")).strip()
-                    or codigo
-                )
-
-                rows.append(
-                    (
-                        nombre,
-                        str(row["proveedor"]).strip(),
-                        float(row["precio"]),
-                        float(row["costo"]),
-                        int(float(row["stock"])),
-                        str(row.get("categoria", "")).strip(),
-                        str(row.get("sucursal", "")).strip(),
-                        str(row.get("estado", "")).strip() or "Activo",
-                        str(row.get("image_path", "")).strip(),
-                        codigo,
-                        codigo_barras,
-                        impuesto_id,
-                        normalize_expiry_date(row.get("fecha_vencimiento", "")),
-                        str(row.get("lote", "")).strip(),
-                    )
-                )
-            imported = self._import_dataframe(
-                "inventario",
-                ["nombre", "proveedor", "precio", "costo", "stock", "categoria", "sucursal", "estado", "image_path", "codigo", "codigo_barras", "impuesto_id", "fecha_vencimiento", "lote"],
-                rows,
+            totals: dict[str, int] = {}
+            with transaction(self.context) as cursor:
+                for template_key, table_name, columns, rows in prepared:
+                    totals[template_key] = self._insert_import_rows(cursor, table_name, columns, rows)
+            summary = ", ".join(
+                f"{templates[key]['title']}: {totals[key]}"
+                for key in templates
             )
-            self.import_feedback.value = f"Inventario importado correctamente: {imported} registros."
+            self.import_feedback.value = f"Libro completo importado correctamente. {summary}."
             self._notify(self.import_feedback.value)
+            invalidate_reference_caches()
         except Exception as error:
-            self._notify(f"No se pudo importar inventario: {error}", error=True)
+            self._notify(f"No se pudo importar el libro completo: {error}", error=True)
         self._refresh_import_section()
 
     def import_tab(self) -> ft.Control:
@@ -560,7 +573,17 @@ class Configuracion:
                     ft.Column(
                         [
                             ft.Text("Botones de importacion", size=20, weight=ft.FontWeight.BOLD),
-                            ft.Text("Cada archivo Excel debe traer una hoja con encabezados compatibles. La importacion agrega registros a la tabla correspondiente.", color=PALETTE["muted"]),
+                            ft.Text("Importa una tabla individual o carga el libro completo descargado desde Plantillas Excel. Todos los registros quedan vinculados al almacén de la sesión.", color=PALETTE["muted"]),
+                            ft.Row(
+                                [
+                                    ft.ElevatedButton(
+                                        "Importar todas las plantillas",
+                                        icon=ft.Icons.UPLOAD_FILE_OUTLINED,
+                                        on_click=self.import_all_templates,
+                                    ),
+                                ],
+                                wrap=True,
+                            ),
                             ft.Row(
                                 [
                                     ft.ElevatedButton("Importar Inventario", icon=ft.Icons.INVENTORY_2_OUTLINED, on_click=self.import_inventario),
