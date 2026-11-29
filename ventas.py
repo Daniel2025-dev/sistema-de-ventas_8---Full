@@ -1033,12 +1033,24 @@ class Ventas:
             ],
         )
         def confirmar_pago(_: ft.ControlEvent | None = None) -> None:
-            self.procesar_pago(
-                monto.value or "0",
-                metodo_pago.value or "",
-                descuento.value or "0",
-                dialog,
-            )
+            try:
+                self.procesar_pago(
+                    monto.value or "0",
+                    metodo_pago.value or "",
+                    descuento.value or "0",
+                    dialog,
+                )
+            except Exception as error:
+                close_dialog(self.page, dialog)
+                self.numero_factura = self.obtener_numero_factura_actual()
+                self.label_numero_factura.value = str(self.numero_factura)
+                message = str(error)
+                if "sale_operations_organization_id_factura_key" in message or "duplicate key" in message.lower():
+                    message = "El número de factura fue recalculado. El cobro no se registró; pulse Pagar rápido nuevamente."
+                else:
+                    message = f"No se pudo registrar el cobro: {message}"
+                self._notify(message, error=True)
+                self._schedule_scan_focus()
 
         monto.on_submit = confirmar_pago
         dialog = ft.AlertDialog(

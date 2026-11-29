@@ -69,7 +69,9 @@ def migrate(sqlite_path: Path, postgres_url: str, clear: bool) -> None:
                     (f"public.{table}",),
                 )
             target.execute(
-                "SELECT setval('factura_numero_seq', GREATEST(COALESCE((SELECT MAX(factura) FROM ventas), 0), 1), true)"
+                "SELECT setval('factura_numero_seq', GREATEST("
+                "COALESCE((SELECT MAX(factura) FROM ventas), 0), "
+                "COALESCE((SELECT MAX(factura) FROM sale_operations), 0), 1), true)"
             )
             target.execute(
                 "SELECT setval('cotizacion_numero_seq', GREATEST(COALESCE((SELECT MAX(cotizacion) FROM cotizaciones), 0), 1), true)"

@@ -226,8 +226,19 @@ def next_document_number(document: str, organization_id: str | None = None) -> i
     """Preview the next number without consuming it."""
     if document not in {"factura", "cotizacion"}:
         raise ValueError("Tipo de documento no permitido")
-    column = "factura" if document == "factura" else "cotizacion"
-    table = "ventas" if document == "factura" else "cotizaciones"
+    if document == "factura":
+        where = " WHERE organization_id=?" if organization_id else ""
+        params = (organization_id, organization_id) if organization_id else ()
+        return int(fetch_scalar(
+            "SELECT COALESCE(MAX(numero), 0) + 1 FROM ("
+            f"SELECT MAX(factura) AS numero FROM ventas{where} UNION ALL "
+            f"SELECT MAX(factura) AS numero FROM sale_operations{where}"
+            ") AS numeros_factura",
+            params,
+            default=1,
+        ))
+    column = "cotizacion"
+    table = "cotizaciones"
     where = " WHERE organization_id=?" if organization_id else ""
     params = (organization_id,) if organization_id else ()
     return int(fetch_scalar(f"SELECT COALESCE(MAX({column}), 0) + 1 FROM {table}{where}", params, default=1))
@@ -237,8 +248,6 @@ def reserve_document_number(cursor: CursorAdapter, document: str, organization_i
     """Reserve a number only while the final sale/quote transaction is running."""
     if document not in {"factura", "cotizacion"}:
         raise ValueError("Tipo de documento no permitido")
-    column = "factura" if document == "factura" else "cotizacion"
-    table = "ventas" if document == "factura" else "cotizaciones"
     if is_postgres():
         # Serialize cashiers for the few milliseconds used to allocate a number.
         namespace = 42001 if document == "factura" else 42002
@@ -247,8 +256,21 @@ def reserve_document_number(cursor: CursorAdapter, document: str, organization_i
         else:
             cursor.execute("SELECT pg_advisory_xact_lock(?)", (namespace,))
     where = " WHERE organization_id=?" if organization_id else ""
-    params = (organization_id,) if organization_id else ()
-    cursor.execute(f"SELECT COALESCE(MAX({column}), 0) + 1 AS numero FROM {table}{where}", params)
+    if document == "factura":
+        params = (organization_id, organization_id) if organization_id else ()
+        cursor.execute(
+            "SELECT COALESCE(MAX(numero), 0) + 1 AS numero FROM ("
+            f"SELECT MAX(factura) AS numero FROM ventas{where} UNION ALL "
+            f"SELECT MAX(factura) AS numero FROM sale_operations{where}"
+            ") AS numeros_factura",
+            params,
+        )
+    else:
+        params = (organization_id,) if organization_id else ()
+        cursor.execute(
+            f"SELECT COALESCE(MAX(cotizacion), 0) + 1 AS numero FROM cotizaciones{where}",
+            params,
+        )
     row = cursor.fetchone()
     if row is None:
         return 1
