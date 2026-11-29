@@ -854,6 +854,13 @@ class Ventas:
         )
         show_dialog(self.page, dialog)
 
+    @staticmethod
+    def _payment_change(total_due: float, amount_received: float, payment_method: str) -> float:
+        """Return cash change; electronic payments never generate change."""
+        if payment_method != "efectivo":
+            return 0.0
+        return max(0.0, round(amount_received - total_due, 2))
+
     def procesar_pago(
         self,
         monto: str,
@@ -868,15 +875,22 @@ class Ventas:
             self._notify("La caja está cerrada. Pulse Abrir caja antes de cobrar.", error=True)
             return
         try:
-            monto_pagado = float(monto or "0")
-            descuento_valor = float(descuento or "0")
+            monto_pagado = float(str(monto or "0").replace(",", "."))
+            descuento_valor = float(str(descuento or "0").replace(",", "."))
         except ValueError:
             if dialog:
                 close_dialog(self.page, dialog)
             self._notify("Monto o descuento invalidos.", error=True)
             return
         total_original = self.calcular_precio_total()
+        if descuento_valor < 0 or descuento_valor > total_original:
+            if dialog:
+                close_dialog(self.page, dialog)
+            self._notify("El descuento debe estar entre cero y el total de la venta.", error=True)
+            return
         total_venta = max(0.0, total_original - descuento_valor)
+        if metodo_pago != "efectivo":
+            monto_pagado = total_venta
         if monto_pagado < total_venta:
             if dialog:
                 close_dialog(self.page, dialog)
@@ -909,7 +923,8 @@ class Ventas:
                     raise ValueError("La caja no está abierta para este almacén")
                 factura_cobrada = reserve_document_number(cursor, "factura", self.organization_id)
                 operation_id = str(uuid.uuid4())
-                cursor.execute("INSERT INTO sale_operations (id, organization_id, request_id, factura, caja_id, total, payment_method, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (operation_id, self.organization_id, self.sale_request_id, factura_cobrada, caja["id"], total_venta, metodo_pago, self.context.auth_user_id))
+                cambio = self._payment_change(total_venta, monto_pagado, metodo_pago)
+                cursor.execute("INSERT INTO sale_operations (id, organization_id, request_id, factura, caja_id, total, payment_method, amount_received, change_due, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (operation_id, self.organization_id, self.sale_request_id, factura_cobrada, caja["id"], total_venta, metodo_pago, monto_pagado, cambio, self.context.auth_user_id))
             sale_rows = [
                 (
                     self.organization_id, operation_id, item.get("product_id"), factura_cobrada,
@@ -962,7 +977,7 @@ class Ventas:
                 (total_venta, total_venta, total_impuesto, descuento_valor, caja["id"], self.organization_id),
                 )
 
-        cambio = monto_pagado - total_venta
+        cambio = self._payment_change(total_venta, monto_pagado, metodo_pago)
         if dialog:
             close_dialog(self.page, dialog)
         sold_items = list(self.cart)
@@ -1015,12 +1030,18 @@ class Ventas:
             return
         total = self.calcular_precio_total()
         monto = ft.TextField(
-            label="Monto pagado",
+            label="Monto recibido",
             value=str(round(total, 2)),
             border_radius=14,
             autofocus=True,
+            keyboard_type=ft.KeyboardType.NUMBER,
         )
-        descuento = ft.TextField(label="Descuento", value="0", border_radius=14)
+        descuento = ft.TextField(
+            label="Descuento",
+            value="0",
+            border_radius=14,
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
         metodo_pago = ft.Dropdown(
             label="Medio de pago",
             value="efectivo",
@@ -1032,6 +1053,44 @@ class Ventas:
                 ft.dropdown.Option("transferencia"),
             ],
         )
+        total_label = ft.Text(f"Total a cobrar: {self._money(total)}", weight=ft.FontWeight.BOLD)
+        vuelto_label = ft.Text(
+            f"Vuelto a entregar: {self._money(0)}",
+            size=22,
+            weight=ft.FontWeight.BOLD,
+            color=PALETTE["secondary"],
+        )
+
+        def recalcular(_: ft.ControlEvent | None = None) -> None:
+            try:
+                discount_value = float(str(descuento.value or "0").replace(",", "."))
+                if discount_value < 0 or discount_value > total:
+                    raise ValueError
+                amount_due = max(0.0, total - discount_value)
+                total_label.value = f"Total a cobrar: {self._money(amount_due)}"
+                if metodo_pago.value != "efectivo":
+                    monto.value = str(round(amount_due, 2))
+                    monto.disabled = True
+                    vuelto_label.value = "Pago electrónico: no corresponde vuelto"
+                    vuelto_label.color = PALETTE["primary"]
+                else:
+                    monto.disabled = False
+                    received = float(str(monto.value or "0").replace(",", "."))
+                    difference = received - amount_due
+                    if difference >= 0:
+                        vuelto_label.value = f"Vuelto a entregar: {self._money(difference)}"
+                        vuelto_label.color = PALETTE["secondary"]
+                    else:
+                        vuelto_label.value = f"Monto faltante: {self._money(abs(difference))}"
+                        vuelto_label.color = PALETTE["danger"]
+            except (TypeError, ValueError):
+                vuelto_label.value = "Revisa el monto recibido o el descuento"
+                vuelto_label.color = PALETTE["danger"]
+            self.page.update()
+
+        monto.on_change = recalcular
+        descuento.on_change = recalcular
+        metodo_pago.on_change = recalcular
         def confirmar_pago(_: ft.ControlEvent | None = None) -> None:
             try:
                 self.procesar_pago(
@@ -1060,10 +1119,16 @@ class Ventas:
                 width=responsive_dialog_width(self.page, 420),
                 content=ft.Column(
                     [
-                        ft.Text(f"Total actual: {self._money(total)}", weight=ft.FontWeight.BOLD),
+                        total_label,
                         descuento,
                         monto,
                         metodo_pago,
+                        ft.Container(
+                            padding=12,
+                            border_radius=14,
+                            bgcolor=PALETTE["surface_alt"],
+                            content=vuelto_label,
+                        ),
                     ],
                     tight=True,
                 ),
@@ -1185,7 +1250,7 @@ class Ventas:
         company = get_company_info(self.organization_id)
         subtotal = sum(float(row["total"] or 0) for row in detalles)
         operation = fetch_one(
-            "SELECT total, payment_method FROM sale_operations WHERE factura=? AND organization_id=?",
+            "SELECT total, payment_method, amount_received, change_due FROM sale_operations WHERE factura=? AND organization_id=?",
             (self.selected_invoice, self.organization_id),
         )
         total = float(operation["total"]) if operation else subtotal
@@ -1196,6 +1261,8 @@ class Ventas:
         hora = str(detalles[0]["hora"] or "")
         cajero = str(detalles[0]["cajero"] or "")
         medio_pago = str((operation or {}).get("payment_method") or detalles[0]["medio_pago"] or "")
+        monto_recibido = float((operation or {}).get("amount_received") or total)
+        vuelto = float((operation or {}).get("change_due") or 0)
 
         voucher_dir = Path("vouchers")
         voucher_dir.mkdir(exist_ok=True)
@@ -1248,6 +1315,9 @@ class Ventas:
         left(f"Cliente: {cliente}")
         left(f"Cajero: {cajero}")
         left(f"Medio pago: {medio_pago}")
+        if medio_pago == "efectivo":
+            left(f"Recibido: {self._money(monto_recibido)}")
+            left(f"Vuelto: {self._money(vuelto)}")
         y -= 1 * mm
         doc.line(5 * mm, y, width - 5 * mm, y)
         y -= line_height

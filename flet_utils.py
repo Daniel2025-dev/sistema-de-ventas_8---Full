@@ -884,10 +884,17 @@ def ensure_app_schema() -> None:
             """CREATE TABLE IF NOT EXISTS sale_operations (
                 id TEXT PRIMARY KEY, organization_id TEXT NOT NULL, request_id TEXT NOT NULL,
                 factura INTEGER NOT NULL, caja_id INTEGER NOT NULL, customer_id INTEGER,
-                total REAL NOT NULL, payment_method TEXT NOT NULL, created_by TEXT NOT NULL,
+                total REAL NOT NULL, payment_method TEXT NOT NULL,
+                amount_received REAL NOT NULL DEFAULT 0, change_due REAL NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(organization_id, request_id), UNIQUE(organization_id, factura))"""
         )
+        operation_columns = {row["name"] for row in fetch_all("PRAGMA table_info(sale_operations)")}
+        if "amount_received" not in operation_columns:
+            cursor.execute("ALTER TABLE sale_operations ADD COLUMN amount_received REAL NOT NULL DEFAULT 0")
+        if "change_due" not in operation_columns:
+            cursor.execute("ALTER TABLE sale_operations ADD COLUMN change_due REAL NOT NULL DEFAULT 0")
         ventas_columns_initial = {row["name"] for row in fetch_all("PRAGMA table_info(ventas)")}
         if "operation_id" not in ventas_columns_initial:
             cursor.execute("ALTER TABLE ventas ADD COLUMN operation_id TEXT")
