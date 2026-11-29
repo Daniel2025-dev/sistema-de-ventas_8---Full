@@ -161,7 +161,12 @@ class ExcelImportIsolationTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(fetch.call_count, 4)
         for call in fetch.call_args_list:
-            self.assertEqual(call.args[1], ("store-los-pinos",))
+            expected = (
+                ("store-los-pinos", "store-los-pinos")
+                if "inventory_movements" in call.args[0]
+                else ("store-los-pinos",)
+            )
+            self.assertEqual(call.args[1], expected)
             self.assertIs(call.kwargs["context"], self.module.context)
 
 

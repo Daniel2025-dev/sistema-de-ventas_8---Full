@@ -895,6 +895,39 @@ def ensure_app_schema() -> None:
             cursor.execute("ALTER TABLE sale_operations ADD COLUMN amount_received REAL NOT NULL DEFAULT 0")
         if "change_due" not in operation_columns:
             cursor.execute("ALTER TABLE sale_operations ADD COLUMN change_due REAL NOT NULL DEFAULT 0")
+        cursor.execute(
+            """CREATE TABLE IF NOT EXISTS inventory_movements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                organization_id TEXT NOT NULL,
+                product_id INTEGER NOT NULL,
+                movement_type TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                balance_after INTEGER NOT NULL,
+                lot TEXT NOT NULL DEFAULT '',
+                expiry_date TEXT NOT NULL DEFAULT '',
+                reference_type TEXT NOT NULL DEFAULT '',
+                reference_id TEXT NOT NULL DEFAULT '',
+                created_by TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(product_id) REFERENCES inventario(id))"""
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS inventory_movements_org_product_idx "
+            "ON inventory_movements(organization_id, product_id, created_at)"
+        )
+        cursor.execute(
+            """INSERT INTO inventory_movements
+               (organization_id, product_id, movement_type, quantity,
+                balance_after, lot, expiry_date, reference_type, reference_id)
+               SELECT i.organization_id, i.id, 'entrada', i.stock, i.stock,
+                      COALESCE(i.lote, ''), COALESCE(i.fecha_vencimiento, ''),
+                      'migracion', 'stock-inicial-' || i.id
+               FROM inventario i
+               WHERE i.stock > 0 AND NOT EXISTS (
+                   SELECT 1 FROM inventory_movements m
+                   WHERE m.organization_id=i.organization_id AND m.product_id=i.id
+               )"""
+        )
         ventas_columns_initial = {row["name"] for row in fetch_all("PRAGMA table_info(ventas)")}
         if "operation_id" not in ventas_columns_initial:
             cursor.execute("ALTER TABLE ventas ADD COLUMN operation_id TEXT")

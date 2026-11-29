@@ -1,10 +1,12 @@
 import hashlib
 import mimetypes
+import uuid
 from pathlib import Path
 
 import flet as ft
 
-from flet_utils import PALETTE, execute, expiry_badge, fetch_all, fetch_one, normalize_expiry_date, page_title, shell_card, table_view
+from database import transaction
+from flet_utils import PALETTE, close_dialog, execute, expiry_badge, fetch_all, fetch_one, normalize_expiry_date, page_title, responsive_dialog_height, responsive_dialog_width, shell_card, show_dialog, table_view
 from tenant_context import TenantContext
 from supabase_service import upload_public_bytes
 
@@ -13,6 +15,7 @@ class Inventario:
     def __init__(self, page: ft.Page, user: str | None = None, context: TenantContext | None = None) -> None:
         self.page = page
         self.user = user
+        self.context = context
         self.organization_id = context.require_organization() if context else None
         self.selected_id: int | None = None
         self.impuestos = {
@@ -45,7 +48,7 @@ class Inventario:
         )
         self.precio = ft.TextField(label="Precio", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
         self.costo = ft.TextField(label="Costo", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
-        self.stock = ft.TextField(label="Stock", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
+        self.stock = ft.TextField(label="Saldo actual", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
         self.fecha_vencimiento = ft.TextField(
             label="Fecha vencimiento",
             hint_text="AAAA-MM-DD",
@@ -114,7 +117,9 @@ class Inventario:
                 ft.DataColumn(ft.Text("Cod. barras")),
                 ft.DataColumn(ft.Text("Proveedor")),
                 ft.DataColumn(ft.Text("Precio")),
-                ft.DataColumn(ft.Text("Stock")),
+                ft.DataColumn(ft.Text("Entradas")),
+                ft.DataColumn(ft.Text("Salidas")),
+                ft.DataColumn(ft.Text("Saldo")),
                 ft.DataColumn(ft.Text("Vencimiento")),
                 ft.DataColumn(ft.Text("Lote")),
                 ft.DataColumn(ft.Text("Semaforo")),
@@ -245,22 +250,24 @@ class Inventario:
 
         codigo = self._normalize_code(self.codigo.value)
         codigo_barras = self._normalize_code(self.codigo_barras.value) or codigo
+        lote = (self.lote.value or "").strip()
         duplicate = fetch_one(
             """
             SELECT id, nombre
             FROM inventario
             WHERE organization_id=? AND id != COALESCE(?, -1)
+              AND TRIM(COALESCE(lote, '')) = ?
               AND (
                     TRIM(CAST(codigo AS TEXT)) = ?
                     OR (? <> '' AND TRIM(COALESCE(codigo_barras, '')) = ?)
                   )
             LIMIT 1
             """,
-            (self.organization_id, self.selected_id, codigo, codigo_barras, codigo_barras),
+            (self.organization_id, self.selected_id, lote, codigo, codigo_barras, codigo_barras),
         )
         if duplicate:
             self._notify(
-                f"El codigo o codigo de barras ya existe en el producto {duplicate['nombre']}.",
+                f"El código y lote ya existen en el producto {duplicate['nombre']}.",
                 error=True,
             )
             return False
@@ -290,26 +297,74 @@ class Inventario:
                 normalize_expiry_date(self.fecha_vencimiento.value),
                 (self.lote.value or "").strip(),
             )
-            if self.selected_id is None:
-                execute(
+            with transaction(self.context) as cursor:
+                if self.selected_id is None:
+                    cursor.execute(
                     """
                     INSERT INTO inventario
                     (organization_id, nombre, proveedor, precio, costo, stock, categoria, sucursal, estado, image_path, codigo, codigo_barras, impuesto_id, fecha_vencimiento, lote)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING id
                     """,
                     (self.organization_id,) + values,
-                )
-                self._notify("Producto agregado correctamente.")
-            else:
-                execute(
+                    )
+                    product_id = int(cursor.fetchone()["id"])
+                    opening_stock = int(values[4])
+                    if opening_stock > 0:
+                        cursor.execute(
+                            """INSERT INTO inventory_movements
+                               (organization_id, product_id, movement_type, quantity,
+                                balance_after, lot, expiry_date, reference_type,
+                                reference_id, created_by)
+                               VALUES (?, ?, 'entrada', ?, ?, ?, ?, 'alta_producto', ?, ?)""",
+                            (
+                                self.organization_id, product_id, opening_stock,
+                                opening_stock, values[13] or "", values[12] or "",
+                                f"producto-{product_id}", self.context.auth_user_id,
+                            ),
+                        )
+                    message = "Producto agregado correctamente."
+                else:
+                    cursor.execute(
+                        "SELECT stock, lote, fecha_vencimiento FROM inventario "
+                        "WHERE id=? AND organization_id=? FOR UPDATE",
+                        (self.selected_id, self.organization_id),
+                    )
+                    previous = cursor.fetchone()
+                    if not previous:
+                        raise ValueError("El producto ya no existe en este almacén")
+                    cursor.execute(
                     """
                     UPDATE inventario
                     SET nombre=?, proveedor=?, precio=?, costo=?, stock=?, categoria=?, sucursal=?, estado=?, image_path=?, codigo=?, codigo_barras=?, impuesto_id=?, fecha_vencimiento=?, lote=?
                     WHERE id=? AND organization_id=?
                     """,
                     values + (self.selected_id, self.organization_id),
-                )
-                self._notify("Producto actualizado correctamente.")
+                    )
+                    old_stock = int(previous["stock"] or 0)
+                    new_stock = int(values[4])
+                    difference = new_stock - old_stock
+                    if difference:
+                        cursor.execute(
+                            """INSERT INTO inventory_movements
+                               (organization_id, product_id, movement_type, quantity,
+                                balance_after, lot, expiry_date, reference_type,
+                                reference_id, created_by)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, 'ajuste_manual', ?, ?)""",
+                            (
+                                self.organization_id,
+                                self.selected_id,
+                                "ajuste_entrada" if difference > 0 else "ajuste_salida",
+                                abs(difference),
+                                new_stock,
+                                values[13] or "",
+                                values[12] or "",
+                                str(uuid.uuid4()),
+                                self.context.auth_user_id,
+                            ),
+                        )
+                    message = "Producto actualizado correctamente."
+            self._notify(message)
         except Exception as error:
             self._notify(f"No se pudo guardar el producto: {error}", error=True)
             return
@@ -328,6 +383,58 @@ class Inventario:
         self._notify("Producto eliminado correctamente.")
         self._clear()
         self.refresh()
+
+    def view_movements(self, _: ft.ControlEvent | None = None) -> None:
+        if self.selected_id is None:
+            self._notify("Seleccione un producto para consultar su kardex.", error=True)
+            return
+        rows = fetch_all(
+            """SELECT movement_type, quantity, balance_after, lot, expiry_date,
+                      reference_type, reference_id, created_at
+               FROM inventory_movements
+               WHERE organization_id=? AND product_id=?
+               ORDER BY id DESC LIMIT 500""",
+            (self.organization_id, self.selected_id),
+        )
+        table = ft.DataTable(
+            columns=[
+                ft.DataColumn(ft.Text("Fecha")),
+                ft.DataColumn(ft.Text("Movimiento")),
+                ft.DataColumn(ft.Text("Entrada")),
+                ft.DataColumn(ft.Text("Salida")),
+                ft.DataColumn(ft.Text("Saldo")),
+                ft.DataColumn(ft.Text("Lote")),
+                ft.DataColumn(ft.Text("Vencimiento")),
+                ft.DataColumn(ft.Text("Referencia")),
+            ],
+            rows=[
+                ft.DataRow(
+                    cells=[
+                        ft.DataCell(ft.Text(str(row.get("created_at") or ""))),
+                        ft.DataCell(ft.Text(str(row["movement_type"]).replace("_", " ").title())),
+                        ft.DataCell(ft.Text(str(row["quantity"]) if row["movement_type"] in ("entrada", "ajuste_entrada", "anulacion") else "")),
+                        ft.DataCell(ft.Text(str(row["quantity"]) if row["movement_type"] in ("salida", "ajuste_salida") else "")),
+                        ft.DataCell(ft.Text(str(row["balance_after"]))),
+                        ft.DataCell(ft.Text(str(row.get("lot") or ""))),
+                        ft.DataCell(ft.Text(str(row.get("expiry_date") or ""))),
+                        ft.DataCell(ft.Text(f"{row.get('reference_type') or ''} {row.get('reference_id') or ''}".strip())),
+                    ]
+                )
+                for row in rows
+            ],
+            border=ft.Border.all(1, PALETTE["border"]),
+            heading_row_color=PALETTE["surface_alt"],
+        )
+        dialog = ft.AlertDialog(
+            title=ft.Text(f"Kardex · {self.nombre.value or 'Producto'}"),
+            content=ft.Container(
+                width=responsive_dialog_width(self.page, 980),
+                height=responsive_dialog_height(self.page, 520),
+                content=table_view(table, expand=True),
+            ),
+            actions=[ft.TextButton("Cerrar", on_click=lambda event: close_dialog(self.page, dialog))],
+        )
+        show_dialog(self.page, dialog)
 
     def select_row(self, row: dict) -> None:
         self.selected_id = int(row["id"])
@@ -358,19 +465,44 @@ class Inventario:
         if term:
             rows = fetch_all(
                 """
-                SELECT id, nombre, codigo, codigo_barras, proveedor, precio, stock, estado, costo, categoria, sucursal, image_path, impuesto_id, fecha_vencimiento, lote
+                SELECT inventario.id, inventario.nombre, inventario.codigo, inventario.codigo_barras,
+                       inventario.proveedor, inventario.precio, inventario.stock, inventario.estado,
+                       inventario.costo, inventario.categoria, inventario.sucursal,
+                       inventario.image_path, inventario.impuesto_id,
+                       inventario.fecha_vencimiento, inventario.lote,
+                       COALESCE(movements.entries, 0) AS entries,
+                       COALESCE(movements.exits, 0) AS exits
                 FROM inventario
-                WHERE organization_id=? AND (nombre LIKE ? OR CAST(codigo AS TEXT) LIKE ? OR COALESCE(codigo_barras, '') LIKE ? OR COALESCE(lote, '') LIKE ?)
-                ORDER BY id DESC
+                LEFT JOIN (
+                    SELECT product_id,
+                           SUM(CASE WHEN movement_type IN ('entrada','ajuste_entrada','anulacion') THEN quantity ELSE 0 END) AS entries,
+                           SUM(CASE WHEN movement_type IN ('salida','ajuste_salida') THEN quantity ELSE 0 END) AS exits
+                    FROM inventory_movements WHERE organization_id=? GROUP BY product_id
+                ) movements ON movements.product_id=inventario.id
+                WHERE inventario.organization_id=? AND (nombre LIKE ? OR CAST(codigo AS TEXT) LIKE ? OR COALESCE(codigo_barras, '') LIKE ? OR COALESCE(lote, '') LIKE ?)
+                ORDER BY inventario.id DESC
                 """,
-                (self.organization_id, f"%{term}%", f"%{term}%", f"%{term}%", f"%{term}%"),
+                (self.organization_id, self.organization_id, f"%{term}%", f"%{term}%", f"%{term}%", f"%{term}%"),
             )
         else:
             rows = fetch_all(
                 """
-                SELECT id, nombre, codigo, codigo_barras, proveedor, precio, stock, estado, costo, categoria, sucursal, image_path, impuesto_id, fecha_vencimiento, lote
-                FROM inventario WHERE organization_id=? ORDER BY id DESC
-                """, (self.organization_id,)
+                SELECT inventario.id, inventario.nombre, inventario.codigo, inventario.codigo_barras,
+                       inventario.proveedor, inventario.precio, inventario.stock, inventario.estado,
+                       inventario.costo, inventario.categoria, inventario.sucursal,
+                       inventario.image_path, inventario.impuesto_id,
+                       inventario.fecha_vencimiento, inventario.lote,
+                       COALESCE(movements.entries, 0) AS entries,
+                       COALESCE(movements.exits, 0) AS exits
+                FROM inventario
+                LEFT JOIN (
+                    SELECT product_id,
+                           SUM(CASE WHEN movement_type IN ('entrada','ajuste_entrada','anulacion') THEN quantity ELSE 0 END) AS entries,
+                           SUM(CASE WHEN movement_type IN ('salida','ajuste_salida') THEN quantity ELSE 0 END) AS exits
+                    FROM inventory_movements WHERE organization_id=? GROUP BY product_id
+                ) movements ON movements.product_id=inventario.id
+                WHERE inventario.organization_id=? ORDER BY inventario.id DESC
+                """, (self.organization_id, self.organization_id)
             )
 
         self.table.rows = [
@@ -382,6 +514,8 @@ class Inventario:
                     ft.DataCell(ft.Text(self._normalize_code(row.get("codigo_barras", "")))),
                     ft.DataCell(ft.Text(str(row["proveedor"]))),
                     ft.DataCell(ft.Text(f"{float(row['precio']):,.2f}")),
+                    ft.DataCell(ft.Text(str(row.get("entries") or 0))),
+                    ft.DataCell(ft.Text(str(row.get("exits") or 0))),
                     ft.DataCell(ft.Text(str(row["stock"]))),
                     ft.DataCell(ft.Text(str(row.get("fecha_vencimiento") or ""))),
                     ft.DataCell(ft.Text(str(row.get("lote") or ""))),
@@ -461,6 +595,11 @@ class Inventario:
                         ),
                         ft.OutlinedButton("Limpiar", on_click=self._clear),
                         ft.OutlinedButton("Eliminar", on_click=self.delete),
+                        ft.OutlinedButton(
+                            "Ver kardex",
+                            icon=ft.Icons.RECEIPT_LONG_OUTLINED,
+                            on_click=self.view_movements,
+                        ),
                     ],
                     wrap=True,
                 ),

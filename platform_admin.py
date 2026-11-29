@@ -99,6 +99,7 @@ def delete_store(context: TenantContext, organization_id: str) -> list[str]:
         for table_name in ("ventas", "cotizaciones", "pedidos", "gastos"):
             cursor.execute(f"DELETE FROM {table_name} WHERE organization_id=?", (organization_id,))
         cursor.execute("DELETE FROM sale_operations WHERE organization_id=?", (organization_id,))
+        cursor.execute("DELETE FROM inventory_movements WHERE organization_id=?", (organization_id,))
         for table_name in (
             "inventario", "caja", "clientes", "proveedores", "categorias",
             "sucursal", "impuestos", "moneda",

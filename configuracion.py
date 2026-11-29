@@ -299,6 +299,32 @@ class Configuracion:
         tenant_columns = ["organization_id", *columns]
         tenant_rows = [(self.organization_id, *row) for row in rows]
         placeholders = ", ".join("?" for _ in tenant_columns)
+        if table_name == "inventario" and {"stock", "lote", "fecha_vencimiento"}.issubset(columns):
+            stock_index = columns.index("stock")
+            lot_index = columns.index("lote")
+            expiry_index = columns.index("fecha_vencimiento")
+            for row in rows:
+                cursor.execute(
+                    f"INSERT INTO {table_name} ({', '.join(tenant_columns)}) "
+                    f"VALUES ({placeholders}) RETURNING id",
+                    (self.organization_id, *row),
+                )
+                product_id = int(cursor.fetchone()["id"])
+                quantity = int(row[stock_index] or 0)
+                if quantity > 0:
+                    cursor.execute(
+                        """INSERT INTO inventory_movements
+                           (organization_id, product_id, movement_type, quantity,
+                            balance_after, lot, expiry_date, reference_type,
+                            reference_id, created_by)
+                           VALUES (?, ?, 'entrada', ?, ?, ?, ?, 'importacion_excel', ?, ?)""",
+                        (
+                            self.organization_id, product_id, quantity, quantity,
+                            str(row[lot_index] or ""), str(row[expiry_index] or ""),
+                            f"importacion-{product_id}", self.context.auth_user_id,
+                        ),
+                    )
+            return len(rows)
         cursor.executemany(
             f"INSERT INTO {table_name} ({', '.join(tenant_columns)}) VALUES ({placeholders})",
             tenant_rows,
@@ -337,6 +363,9 @@ class Configuracion:
                     "precio",
                     "costo",
                     "stock",
+                    "entradas",
+                    "salidas",
+                    "saldo",
                     "codigo",
                     "categoria",
                     "sucursal",
@@ -388,7 +417,11 @@ class Configuracion:
         queries = {
             "inventario": """
                 SELECT inventario.nombre, inventario.proveedor, inventario.precio,
-                       inventario.costo, inventario.stock, inventario.codigo,
+                       inventario.costo, inventario.stock,
+                       COALESCE(movements.entradas, 0) AS entradas,
+                       COALESCE(movements.salidas, 0) AS salidas,
+                       inventario.stock AS saldo,
+                       inventario.codigo,
                        inventario.categoria, inventario.sucursal, inventario.estado,
                        inventario.image_path, inventario.codigo_barras,
                        inventario.fecha_vencimiento, inventario.lote,
@@ -397,6 +430,12 @@ class Configuracion:
                 FROM inventario
                 LEFT JOIN impuestos ON impuestos.id=inventario.impuesto_id
                     AND impuestos.organization_id=inventario.organization_id
+                LEFT JOIN (
+                    SELECT product_id,
+                           SUM(CASE WHEN movement_type IN ('entrada','ajuste_entrada','anulacion') THEN quantity ELSE 0 END) AS entradas,
+                           SUM(CASE WHEN movement_type IN ('salida','ajuste_salida') THEN quantity ELSE 0 END) AS salidas
+                    FROM inventory_movements WHERE organization_id=? GROUP BY product_id
+                ) movements ON movements.product_id=inventario.id
                 WHERE inventario.organization_id=?
                 ORDER BY inventario.nombre
             """,
@@ -410,7 +449,7 @@ class Configuracion:
             for template_key, template in templates.items():
                 rows = fetch_all(
                     queries[template_key],
-                    (self.organization_id,),
+                    (self.organization_id, self.organization_id) if template_key == "inventario" else (self.organization_id,),
                     context=self.context,
                 )
                 dataframe = pd.DataFrame(rows, columns=template["headers"])

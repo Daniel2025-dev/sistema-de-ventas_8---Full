@@ -45,7 +45,8 @@ class Ventas:
         self.currency = get_currency_symbol(self.organization_id)
         self.cart: list[dict] = []
         self.product_lookup_by_name: dict[str, dict] = {}
-        self.product_lookup_by_code: dict[str, dict] = {}
+        self.product_lookup_by_code: dict[str, list[dict]] = {}
+        self.product_lookup_by_id: dict[int, dict] = {}
         self.selected_cart_index: int | None = None
         self._cart_rows: dict[int, ft.DataRow] = {}
         self._scan_busy = False
@@ -272,11 +273,15 @@ class Ventas:
             FROM inventario
             LEFT JOIN impuestos ON impuestos.id = inventario.impuesto_id AND impuestos.organization_id=inventario.organization_id
             WHERE inventario.organization_id=?
-            ORDER BY inventario.nombre
+            ORDER BY inventario.nombre,
+                     CASE WHEN COALESCE(inventario.fecha_vencimiento, '')='' THEN 1 ELSE 0 END,
+                     inventario.fecha_vencimiento,
+                     inventario.id
             """, (self.organization_id,)
         )
         self.product_lookup_by_name = {}
         self.product_lookup_by_code = {}
+        self.product_lookup_by_id = {}
         options: list[ft.dropdown.Option] = []
         for row in rows:
             if str(row.get("estado") or "Activo").strip().lower() == "inactivo":
@@ -292,42 +297,45 @@ class Ventas:
                 "lote": row.get("lote") or "",
                 "tasa_impuesto": float(row.get("tasa_impuesto") or 0),
             }
-            self.product_lookup_by_name[product["nombre"]] = product
-            options.append(ft.dropdown.Option(product["nombre"]))
+            self.product_lookup_by_name.setdefault(product["nombre"], product)
+            self.product_lookup_by_id[int(product["id"])] = product
+            if not any(option.key == product["nombre"] for option in options):
+                options.append(ft.dropdown.Option(product["nombre"]))
             for code in [product["codigo_barras"], product["codigo"]]:
-                if code and code not in self.product_lookup_by_code:
-                    self.product_lookup_by_code[code] = product
+                if code:
+                    self.product_lookup_by_code.setdefault(code, []).append(product)
         self.entry_nombre.options = options
 
     def _find_product_by_code(self, code: object) -> dict | None:
         for candidate in self._code_candidates(code):
-            product = self.product_lookup_by_code.get(candidate)
-            if product:
-                return product
+            products = self.product_lookup_by_code.get(candidate, [])
+            for product in products:
+                if self._available_stock(product) > 0:
+                    return product
         return None
 
-    def _cart_reserved_quantity(self, producto: str, ignore_index: int | None = None) -> int:
+    def _cart_reserved_quantity(self, product_id: int, ignore_index: int | None = None) -> int:
         reserved = 0
         for index, item in enumerate(self.cart):
             if ignore_index is not None and index == ignore_index:
                 continue
-            if not item.get("manual") and item.get("producto") == producto:
+            if not item.get("manual") and int(item.get("product_id") or 0) == int(product_id):
                 reserved += int(item.get("cantidad") or 0)
         return reserved
 
     def _available_stock(self, product: dict, ignore_index: int | None = None) -> int:
-        return max(0, int(product["stock"]) - self._cart_reserved_quantity(product["nombre"], ignore_index))
+        return max(0, int(product["stock"]) - self._cart_reserved_quantity(int(product["id"]), ignore_index))
 
     def _tax_rate_for_product(self, product: dict) -> float:
         return float(product.get("tasa_impuesto") or 0)
 
-    def _find_cart_item_index(self, cliente: str, producto: str) -> int | None:
+    def _find_cart_item_index(self, cliente: str, product_id: int) -> int | None:
         for index, item in enumerate(self.cart):
             if (
                 not item.get("manual")
                 and item.get("factura") == self.numero_factura
                 and item.get("cliente") == cliente
-                and item.get("producto") == producto
+                and int(item.get("product_id") or 0) == int(product_id)
             ):
                 return index
         return None
@@ -339,7 +347,9 @@ class Ventas:
 
         item = self.cart[index]
         if not item.get("manual"):
-            product = self.product_lookup_by_name.get(item["producto"])
+            product = getattr(self, "product_lookup_by_id", {}).get(int(item.get("product_id") or 0))
+            if not product:
+                product = self.product_lookup_by_name.get(item["producto"])
             if not product:
                 self._notify("El producto ya no existe en inventario.", error=True)
                 return False
@@ -391,7 +401,7 @@ class Ventas:
             self._notify("Producto no encontrado.", error=True)
             return None
 
-        cart_index = self._find_cart_item_index(cliente, product["nombre"])
+        cart_index = self._find_cart_item_index(cliente, int(product["id"]))
         if cart_index is None:
             if not self._upsert_catalog_item(cliente, product, cantidad):
                 return None
@@ -403,7 +413,7 @@ class Ventas:
 
     def _upsert_catalog_item(self, cliente: str, product: dict, cantidad: int) -> bool:
         product_name = product["nombre"]
-        cart_index = self._find_cart_item_index(cliente, product_name)
+        cart_index = self._find_cart_item_index(cliente, int(product["id"]))
         available_stock = self._available_stock(product, ignore_index=cart_index)
         current_qty = self.cart[cart_index]["cantidad"] if cart_index is not None else 0
         nueva_cantidad = current_qty + cantidad
@@ -516,7 +526,7 @@ class Ventas:
             self._scan_busy = False
             self._schedule_scan_focus()
             return
-        cart_index = self._find_cart_item_index(cliente, product["nombre"])
+        cart_index = self._find_cart_item_index(cliente, int(product["id"]))
         self.selected_cart_index = cart_index
         self.scan_status.value = (
             f"Agregado: {product['nombre']} · cantidad {self.cart[cart_index]['cantidad']}. Escanee el siguiente."
@@ -952,18 +962,42 @@ class Ventas:
                 """,
                 sale_rows,
             )
-            stock_rows = [
-                (item["cantidad"], item["product_id"], self.organization_id, item["cantidad"])
-                for item in self.cart
-                if not item["manual"]
-            ]
-            if stock_rows:
-                cursor.executemany(
-                    "UPDATE inventario SET stock = stock - ? WHERE id = ? AND organization_id=? AND stock >= ?",
-                    stock_rows,
+            for item in self.cart:
+                if item["manual"]:
+                    continue
+                cursor.execute(
+                    "SELECT stock, lote, fecha_vencimiento FROM inventario "
+                    "WHERE id=? AND organization_id=? FOR UPDATE",
+                    (item["product_id"], self.organization_id),
                 )
-                if cursor.rowcount != len(stock_rows):
-                    raise ValueError("El stock cambió durante el cobro. Revise el carrito.")
+                current_product = cursor.fetchone()
+                quantity = int(item["cantidad"])
+                if not current_product or int(current_product["stock"]) < quantity:
+                    raise ValueError(
+                        f"Stock insuficiente para {item['producto']}. Actualice el carrito."
+                    )
+                new_balance = int(current_product["stock"]) - quantity
+                cursor.execute(
+                    "UPDATE inventario SET stock=? WHERE id=? AND organization_id=?",
+                    (new_balance, item["product_id"], self.organization_id),
+                )
+                cursor.execute(
+                    """INSERT INTO inventory_movements
+                       (organization_id, product_id, movement_type, quantity,
+                        balance_after, lot, expiry_date, reference_type,
+                        reference_id, created_by)
+                       VALUES (?, ?, 'salida', ?, ?, ?, ?, 'venta', ?, ?)""",
+                    (
+                        self.organization_id,
+                        item["product_id"],
+                        quantity,
+                        new_balance,
+                        current_product.get("lote") or "",
+                        current_product.get("fecha_vencimiento") or "",
+                        str(operation_id),
+                        self.context.auth_user_id,
+                    ),
+                )
 
             cursor.execute(
                 """
@@ -984,7 +1018,7 @@ class Ventas:
         for item in sold_items:
             if item["manual"]:
                 continue
-            product = self.product_lookup_by_name.get(item["producto"])
+            product = self.product_lookup_by_id.get(int(item.get("product_id") or 0))
             if product:
                 product["stock"] = max(
                     0, int(product["stock"]) - int(item["cantidad"])
@@ -1477,16 +1511,45 @@ class Ventas:
         if self.selected_invoice is None:
             self._notify("Seleccione una factura para anular.", error=True)
             return
-        detalles = fetch_all("SELECT product_id, producto, cantidad, total FROM ventas WHERE factura=? AND organization_id=?", (self.selected_invoice, self.organization_id))
+        detalles = fetch_all("SELECT operation_id, product_id, producto, cantidad, total FROM ventas WHERE factura=? AND organization_id=?", (self.selected_invoice, self.organization_id))
         if not detalles:
             self._notify("No se encontro la factura seleccionada.", error=True)
             return
         total_factura = sum(float(row["total"]) for row in detalles)
         with transaction(self.context) as cursor:
             for row in detalles:
+                if not row.get("product_id"):
+                    continue
                 cursor.execute(
-                    "UPDATE inventario SET stock = stock + ? WHERE id = ? AND organization_id=?",
-                    (row["cantidad"], row["product_id"], self.organization_id),
+                    "SELECT stock, lote, fecha_vencimiento FROM inventario "
+                    "WHERE id=? AND organization_id=? FOR UPDATE",
+                    (row["product_id"], self.organization_id),
+                )
+                product = cursor.fetchone()
+                if not product:
+                    raise ValueError(f"No existe el producto {row['producto']} para restaurar el stock")
+                new_balance = int(product["stock"]) + int(row["cantidad"])
+                cursor.execute(
+                    "UPDATE inventario SET stock=? WHERE id=? AND organization_id=?",
+                    (new_balance, row["product_id"], self.organization_id),
+                )
+                cursor.execute(
+                    """INSERT INTO inventory_movements
+                       (organization_id, product_id, movement_type, quantity,
+                        balance_after, lot, expiry_date, reference_type,
+                        reference_id, created_by)
+                       VALUES (?, ?, 'anulacion', ?, ?, ?, ?, 'venta_anulada', ?, ?)
+                       ON CONFLICT DO NOTHING""",
+                    (
+                        self.organization_id,
+                        row["product_id"],
+                        int(row["cantidad"]),
+                        new_balance,
+                        product.get("lote") or "",
+                        product.get("fecha_vencimiento") or "",
+                        str(row.get("operation_id") or self.selected_invoice),
+                        self.context.auth_user_id,
+                    ),
                 )
             cursor.execute("DELETE FROM ventas WHERE factura=? AND organization_id=?", (self.selected_invoice, self.organization_id))
             cursor.execute("SELECT id, total_ventas_acumuladas, total_en_caja FROM caja WHERE estado='abierta' AND organization_id=? ORDER BY id DESC LIMIT 1", (self.organization_id,))

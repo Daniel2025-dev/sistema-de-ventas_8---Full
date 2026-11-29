@@ -57,12 +57,13 @@ class FastPosTests(unittest.TestCase):
         sales._schedule_quantity_focus = Mock()
         sales.actualizar_stock = Mock()
         sales.product_lookup_by_name = {
-            "Sal": {"nombre": "Sal", "stock": 100}
+            "Sal": {"id": 10, "nombre": "Sal", "stock": 100}
         }
         sales.cart = [{
             "factura": 1,
             "cliente": "Cliente Mostrador",
             "producto": "Sal",
+            "product_id": 10,
             "precio": 500.0,
             "cantidad": 1,
             "impuesto": 0.0,
