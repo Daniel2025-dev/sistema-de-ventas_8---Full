@@ -1030,8 +1030,9 @@ class Ventas:
             return
         total = self.calcular_precio_total()
         monto = ft.TextField(
-            label="Monto recibido",
-            value=str(round(total, 2)),
+            label="Efectivo recibido",
+            value="",
+            hint_text="Escribe cuánto entrega el cliente",
             border_radius=14,
             autofocus=True,
             keyboard_type=ft.KeyboardType.NUMBER,
@@ -1055,10 +1056,10 @@ class Ventas:
         )
         total_label = ft.Text(f"Total a cobrar: {self._money(total)}", weight=ft.FontWeight.BOLD)
         vuelto_label = ft.Text(
-            f"Vuelto a entregar: {self._money(0)}",
-            size=22,
+            "Ingrese el efectivo recibido para calcular el vuelto",
+            size=18,
             weight=ft.FontWeight.BOLD,
-            color=PALETTE["secondary"],
+            color=PALETTE["primary"],
         )
 
         def recalcular(_: ft.ControlEvent | None = None) -> None:
@@ -1075,6 +1076,11 @@ class Ventas:
                     vuelto_label.color = PALETTE["primary"]
                 else:
                     monto.disabled = False
+                    if not str(monto.value or "").strip():
+                        vuelto_label.value = "Ingrese el efectivo recibido para calcular el vuelto"
+                        vuelto_label.color = PALETTE["primary"]
+                        self.page.update()
+                        return
                     received = float(str(monto.value or "0").replace(",", "."))
                     difference = received - amount_due
                     if difference >= 0:
@@ -1087,6 +1093,14 @@ class Ventas:
                 vuelto_label.value = "Revisa el monto recibido o el descuento"
                 vuelto_label.color = PALETTE["danger"]
             self.page.update()
+
+        def pago_exacto(_: ft.ControlEvent | None = None) -> None:
+            try:
+                discount_value = float(str(descuento.value or "0").replace(",", "."))
+            except (TypeError, ValueError):
+                discount_value = 0.0
+            monto.value = str(round(max(0.0, total - discount_value), 2))
+            recalcular()
 
         monto.on_change = recalcular
         descuento.on_change = recalcular
@@ -1122,6 +1136,17 @@ class Ventas:
                         total_label,
                         descuento,
                         monto,
+                        ft.Row(
+                            [
+                                ft.OutlinedButton(
+                                    "Pago exacto",
+                                    icon=ft.Icons.PRICE_CHECK_OUTLINED,
+                                    on_click=pago_exacto,
+                                ),
+                                ft.Text("El vuelto se calcula mientras escribe.", color=PALETTE["muted"]),
+                            ],
+                            wrap=True,
+                        ),
                         metodo_pago,
                         ft.Container(
                             padding=12,
