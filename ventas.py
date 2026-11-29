@@ -93,6 +93,7 @@ class Ventas:
             bgcolor=PALETTE["surface_alt"],
             keyboard_type=ft.KeyboardType.NUMBER,
             on_submit=self.aplicar_cantidad,
+            on_focus=self._select_quantity_text,
         )
         self.label_stock = ft.Text("Stock: -", color=PALETTE["muted"])
         self.label_numero_factura = ft.Text(str(self.numero_factura), size=18, weight=ft.FontWeight.BOLD)
@@ -192,6 +193,12 @@ class Ventas:
     def _schedule_quantity_focus(self) -> None:
         if hasattr(self.page, "run_task"):
             self.page.run_task(self._focus_quantity_input)
+
+    def _select_quantity_text(self, _: ft.ControlEvent | None = None) -> None:
+        """Replace the current quantity immediately when the cashier types."""
+        value = str(self.entry_cantidad.value or "")
+        self.entry_cantidad.selection = ft.TextSelection(0, len(value))
+        self.page.update(self.entry_cantidad)
 
     def load_clients(self) -> None:
         rows = fetch_all("SELECT nombre FROM clientes WHERE organization_id=? ORDER BY nombre", (self.organization_id,))
@@ -725,6 +732,7 @@ class Ventas:
             self.label_stock,
             self.scan_status,
             self.scan_input,
+            self.entry_cantidad,
         )
 
     def abrir_caja(self, _: ft.ControlEvent | None = None) -> None:
