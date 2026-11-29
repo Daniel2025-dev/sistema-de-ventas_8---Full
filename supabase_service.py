@@ -260,7 +260,10 @@ def admin_delete_user(user_id: str) -> None:
 
 def upload_private_file(path: Path, bucket: str, object_name: str) -> str:
     """Upload a server-generated artifact and return a temporary signed URL."""
-    secret = os.getenv("SUPABASE_SECRET_KEY", "").strip()
+    secret = (
+        os.getenv("SUPABASE_SECRET_KEY", "").strip()
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    )
     if not supabase_url() or not secret:
         raise RuntimeError("Supabase Storage no está configurado")
     from supabase import create_client
@@ -272,11 +275,16 @@ def upload_private_file(path: Path, bucket: str, object_name: str) -> str:
             file_handle,
             {"content-type": "application/pdf", "upsert": "true"},
         )
-    response = client.storage.from_(bucket).create_signed_url(object_name, 3600)
+    response = client.storage.from_(bucket).create_signed_url(object_name, 86400)
     signed_url = response.get("signedURL") or response.get("signedUrl")
     if not signed_url:
         raise RuntimeError("Supabase no devolvió la URL del archivo")
-    return str(signed_url)
+    signed_url = str(signed_url).strip()
+    if signed_url.startswith("/"):
+        signed_url = f"{supabase_url().rstrip('/')}{signed_url}"
+    if not signed_url.startswith(("https://", "http://")):
+        raise RuntimeError("Supabase devolvió una URL de archivo inválida")
+    return signed_url
 
 
 def upload_public_bytes(

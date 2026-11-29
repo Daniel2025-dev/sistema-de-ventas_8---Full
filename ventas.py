@@ -1105,15 +1105,33 @@ class Ventas:
             subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def _mostrar_voucher_generado(self, pdf_path: Path, remote_url: str | None = None) -> None:
-        def abrir(event: ft.ControlEvent) -> None:
+        def abrir_local(event: ft.ControlEvent) -> None:
             try:
-                if remote_url:
-                    self.page.launch_url(remote_url)
-                else:
-                    self._abrir_pdf(pdf_path)
+                self._abrir_pdf(pdf_path)
                 close_dialog(self.page, dialog)
             except Exception:
-                self._notify(f"No se pudo abrir automaticamente. Archivo: {pdf_path}", error=True)
+                self._notify(f"No se pudo abrir el archivo local: {pdf_path}", error=True)
+
+        if remote_url:
+            open_button = ft.ElevatedButton(
+                "Abrir PDF",
+                icon=ft.Icons.PICTURE_AS_PDF_OUTLINED,
+                url=ft.Url(url=remote_url, target=ft.UrlTarget.BLANK),
+                on_click=lambda event: close_dialog(self.page, dialog),
+            )
+            location_text = "PDF protegido listo. El enlace estará disponible durante 24 horas."
+        else:
+            open_button = ft.ElevatedButton(
+                "Abrir PDF local",
+                icon=ft.Icons.PICTURE_AS_PDF_OUTLINED,
+                on_click=abrir_local,
+                disabled=bool(getattr(self.page, "web", False)),
+            )
+            location_text = (
+                "No se pudo publicar el PDF en Supabase Storage. Intente nuevamente."
+                if bool(getattr(self.page, "web", False))
+                else str(pdf_path)
+            )
 
         dialog = ft.AlertDialog(
             modal=True,
@@ -1123,7 +1141,7 @@ class Ventas:
                 content=ft.Column(
                     [
                         ft.Text("El PDF del voucher quedo listo para imprimir."),
-                        ft.Text(remote_url or str(pdf_path), selectable=True, color=PALETTE["muted"]),
+                        ft.Text(location_text, selectable=True, color=PALETTE["muted"]),
                     ],
                     tight=True,
                     spacing=8,
@@ -1131,7 +1149,7 @@ class Ventas:
             ),
             actions=[
                 ft.TextButton("Cerrar", on_click=lambda event: close_dialog(self.page, dialog)),
-                ft.ElevatedButton("Abrir PDF", icon=ft.Icons.PICTURE_AS_PDF_OUTLINED, on_click=abrir),
+                open_button,
             ],
         )
         show_dialog(self.page, dialog)
