@@ -1,7 +1,12 @@
+import hashlib
+import mimetypes
+from pathlib import Path
+
 import flet as ft
 
 from flet_utils import PALETTE, execute, expiry_badge, fetch_all, fetch_one, normalize_expiry_date, page_title, shell_card, table_view
 from tenant_context import TenantContext
+from supabase_service import upload_public_bytes
 
 
 class Inventario:
@@ -79,12 +84,21 @@ class Inventario:
             options=[ft.dropdown.Option(nombre) for nombre in self.impuestos],
         )
         self.image_path = ft.TextField(
-            label="Ruta imagen",
+            label="Imagen del producto",
             border_radius=16,
             filled=True,
             bgcolor=PALETTE["surface_alt"],
-            hint_text="fotos/default.png",
+            hint_text="Selecciona una imagen para publicarla",
+            read_only=True,
             on_submit=lambda _: self._update_preview(),
+        )
+        self.file_picker = ft.FilePicker()
+        services = getattr(self.page, "services", None)
+        if isinstance(services, list) and self.file_picker not in services:
+            services.append(self.file_picker)
+        self.image_feedback = ft.Text(
+            "Selecciona JPG, PNG o WEBP. La imagen quedará disponible en todos los dispositivos.",
+            color=PALETTE["muted"],
         )
         self.preview = ft.Container(
             height=220,
@@ -127,6 +141,50 @@ class Inventario:
             self.preview.content = ft.Image(src=path, fit="contain")
         else:
             self.preview.content = ft.Icon(ft.Icons.IMAGE_OUTLINED, size=64, color=PALETTE["muted"])
+        self.page.update()
+
+    async def pick_product_image(self, _: ft.ControlEvent | None = None) -> None:
+        try:
+            files = await self.file_picker.pick_files(
+                dialog_title="Seleccionar imagen del producto",
+                allowed_extensions=["png", "jpg", "jpeg", "webp"],
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allow_multiple=False,
+                with_data=True,
+                compression_quality=90,
+                cancel_upload_on_window_blur=False,
+            )
+            if not files:
+                return
+            selected = files[0]
+            content = getattr(selected, "bytes", None)
+            local_path = getattr(selected, "path", None)
+            if not content and local_path:
+                content = Path(local_path).read_bytes()
+            if not content:
+                raise RuntimeError("El navegador no entregó el contenido de la imagen")
+            if len(content) > 10 * 1024 * 1024:
+                raise ValueError("La imagen no puede superar 10 MB")
+
+            filename = str(getattr(selected, "name", "producto.png") or "producto.png")
+            extension = Path(filename).suffix.lower()
+            if extension not in {".png", ".jpg", ".jpeg", ".webp"}:
+                raise ValueError("Formato no permitido. Usa JPG, PNG o WEBP")
+            content_type = mimetypes.guess_type(filename)[0] or "image/png"
+            digest = hashlib.sha256(content).hexdigest()[:24]
+            public_url = upload_public_bytes(
+                content,
+                "imagenes",
+                f"productos/{self.organization_id}/{digest}{extension}",
+                content_type,
+            )
+            self.image_path.value = f"{public_url}?v={digest}"
+            self.preview.content = ft.Image(src=content, fit="contain")
+            self.image_feedback.value = "Imagen cargada. Presiona Guardar para asociarla al producto."
+            self.image_feedback.color = PALETTE["success"]
+        except Exception as error:
+            self.image_feedback.value = f"No se pudo cargar la imagen: {error}"
+            self.image_feedback.color = PALETTE["danger"]
         self.page.update()
 
     @staticmethod
@@ -287,6 +345,12 @@ class Inventario:
         self.estado.value = row.get("estado", "Activo")
         self.impuesto.value = self.impuestos_por_id.get(row.get("impuesto_id"))
         self.image_path.value = row.get("image_path", "")
+        if self.image_path.value and not str(self.image_path.value).startswith(("https://", "http://", "data:image/")):
+            self.image_feedback.value = "Esta ruta es local y no puede mostrarse en la web. Selecciona nuevamente la imagen."
+            self.image_feedback.color = PALETTE["danger"]
+        else:
+            self.image_feedback.value = "Imagen disponible para todos los dispositivos."
+            self.image_feedback.color = PALETTE["muted"]
         self._update_preview()
 
     def refresh(self) -> None:
@@ -369,7 +433,20 @@ class Inventario:
                         ft.Container(col={"xs": 12, "md": 6}, content=self.impuesto),
                     ]
                 ),
-                self.image_path,
+                ft.ResponsiveRow(
+                    [
+                        ft.Container(col={"xs": 12, "md": 8}, content=self.image_path),
+                        ft.Container(
+                            col={"xs": 12, "md": 4},
+                            content=ft.ElevatedButton(
+                                "Examinar imagen",
+                                icon=ft.Icons.UPLOAD_FILE_ROUNDED,
+                                on_click=self.pick_product_image,
+                            ),
+                        ),
+                    ]
+                ),
+                self.image_feedback,
                 ft.Row(
                     [
                         ft.ElevatedButton(

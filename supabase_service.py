@@ -294,7 +294,10 @@ def upload_public_bytes(
     content_type: str,
 ) -> str:
     """Upload a public brand asset and return its stable CDN URL."""
-    secret = os.getenv("SUPABASE_SECRET_KEY", "").strip()
+    secret = (
+        os.getenv("SUPABASE_SECRET_KEY", "").strip()
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    )
     if not supabase_url() or not secret:
         raise RuntimeError("Supabase Storage no está configurado")
     from supabase import create_client
@@ -312,4 +315,9 @@ def upload_public_bytes(
         public_url = public_url.get("publicURL") or public_url.get("publicUrl")
     if not public_url:
         raise RuntimeError("Supabase no devolvió la URL pública de la imagen")
-    return str(public_url)
+    public_url = str(public_url).strip()
+    if public_url.startswith("/"):
+        public_url = f"{supabase_url().rstrip('/')}{public_url}"
+    if not public_url.startswith(("https://", "http://")):
+        raise RuntimeError("Supabase devolvió una URL pública inválida")
+    return public_url
