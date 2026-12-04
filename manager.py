@@ -87,15 +87,15 @@ class Manager:
     def _show_pos(self, context: TenantContext) -> None:
         if not self.page:
             return
-        self._mount(
-            Container(
-                page=self.page,
-                user=context.username,
-                rol=context.role,
-                context=context,
-                on_logout=self.show_login,
-            ).build()
+        container = Container(
+            page=self.page,
+            user=context.username,
+            rol=context.role,
+            context=context,
+            on_logout=self.show_login,
         )
+        self._mount(container.build())
+        container.start()
 
     def main(self, page: ft.Page) -> None:
         self.page = page

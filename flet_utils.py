@@ -1041,6 +1041,21 @@ def ensure_app_schema() -> None:
         if "lote" not in cotizaciones_columns:
             cursor.execute("ALTER TABLE cotizaciones ADD COLUMN lote TEXT")
 
+        # Keep the local/offline database responsive with the same tenant-first
+        # access paths used in PostgreSQL production.
+        for index_sql in (
+            "CREATE INDEX IF NOT EXISTS caja_org_estado_id_idx ON caja(organization_id, estado, id DESC)",
+            "CREATE INDEX IF NOT EXISTS ventas_org_fecha_id_idx ON ventas(organization_id, fecha, id DESC)",
+            "CREATE INDEX IF NOT EXISTS inventory_movements_org_product_id_idx ON inventory_movements(organization_id, product_id, id DESC)",
+            "CREATE INDEX IF NOT EXISTS proveedores_org_nombre_idx ON proveedores(organization_id, nombre)",
+            "CREATE INDEX IF NOT EXISTS categorias_org_nombre_idx ON categorias(organization_id, nombre)",
+            "CREATE INDEX IF NOT EXISTS sucursal_org_nombre_idx ON sucursal(organization_id, nombre)",
+            "CREATE INDEX IF NOT EXISTS impuestos_org_nombre_idx ON impuestos(organization_id, nombre)",
+            "CREATE INDEX IF NOT EXISTS pedidos_org_id_idx ON pedidos(organization_id, id DESC)",
+            "CREATE INDEX IF NOT EXISTS gastos_org_fecha_id_idx ON gastos(organization_id, fecha, id DESC)",
+        ):
+            cursor.execute(index_sql)
+
         connection.commit()
 
 

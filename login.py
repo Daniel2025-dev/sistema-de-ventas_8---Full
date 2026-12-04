@@ -82,8 +82,6 @@ class Login:
             return
         self.username.value = ""
         self.password.value = ""
-        self.page.update()
-        self._notify("Ingreso correcto.")
         self.on_success(context)
 
     def _hero_panel(self) -> ft.Control:

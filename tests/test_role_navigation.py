@@ -60,6 +60,18 @@ class RoleNavigationTests(unittest.TestCase):
         self.assertIsNone(container._allowed_modules)
         self.assertEqual(container.company["nombre"], "La Isi")
 
+    def test_cached_navigation_does_not_wait_for_database_version(self):
+        container = self._container("store_admin")
+        cached = Mock()
+        container.view_cache["ventas"] = cached
+
+        with patch.object(container, "_read_data_version") as version_query:
+            container._navigate_to("ventas")
+
+        self.assertIs(container.content.content, cached)
+        version_query.assert_not_called()
+        container.page.run_thread.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

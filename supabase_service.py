@@ -62,27 +62,36 @@ def sign_in(email: str, password: str) -> AuthIdentity:
     if not response.user or not response.session:
         raise RuntimeError("No se recibió una sesión válida")
 
-    platform_admin = fetch_one(
-        "SELECT auth_user_id FROM platform_admins WHERE auth_user_id=?",
-        (str(response.user.id),),
-    )
+    user_id = str(response.user.id)
     auth_probe = TenantContext(
-        auth_user_id=str(response.user.id), email=str(response.user.email or email),
+        auth_user_id=user_id, email=str(response.user.email or email),
         username="", organization_id=None, role="cashier",
     )
-    membership = fetch_one(
-        """SELECT organization_id, username, role, status
-           FROM organization_memberships
-           WHERE auth_user_id=? AND status='active'
-           ORDER BY created_at LIMIT 1""",
-        (str(response.user.id),), context=auth_probe,
+    # Resolve platform access and store membership in one database round trip.
+    # Supabase Auth remains the authority for the password/session.
+    access = fetch_one(
+        """SELECT
+               EXISTS(SELECT 1 FROM platform_admins WHERE auth_user_id=?) AS is_platform_admin,
+               membership.organization_id,
+               membership.username,
+               membership.role
+           FROM (SELECT 1) AS probe
+           LEFT JOIN LATERAL (
+               SELECT organization_id, username, role
+               FROM organization_memberships
+               WHERE auth_user_id=? AND status='active'
+               ORDER BY created_at LIMIT 1
+           ) AS membership ON TRUE""",
+        (user_id, user_id), context=auth_probe,
     )
+    platform_admin = bool((access or {}).get("is_platform_admin"))
+    membership = access if access and access.get("organization_id") else None
     if not platform_admin and not membership:
         raise PermissionError("El usuario no tiene una membresía activa")
 
     username = str((membership or {}).get("username") or response.user.email or "usuario")
     return AuthIdentity(
-        user_id=str(response.user.id), email=str(response.user.email or email),
+        user_id=user_id, email=str(response.user.email or email),
         username=username,
         role=PLATFORM_ADMIN if platform_admin else str(membership["role"]),
         access_token=str(response.session.access_token),

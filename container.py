@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from typing import Callable
 
 import flet as ft
@@ -37,7 +39,12 @@ class Container:
         self.context = context
         self.on_logout = on_logout
         self.company = get_company_info(context.organization_id)
-        self._data_version = self._read_data_version()
+        # Version discovery is deferred until after the shell is visible.  It
+        # is synchronization metadata and must not extend perceived login time.
+        self._data_version: int | None = None
+        self._last_version_check = time.monotonic()
+        self._version_check_interval = 1.0
+        self._version_lock = threading.Lock()
         self.active_module = "dashboard"
         self.view_cache: dict[str, ft.Control] = {}
         self._allowed_modules: set[str] | None = None
@@ -128,7 +135,6 @@ class Container:
                 error=True,
             )
             return
-        self._sync_data_version()
         self.active_module = module_name
         selected_index = next(
             index for index, module in enumerate(MODULES) if module[0] == module_name
@@ -136,6 +142,9 @@ class Container:
         self.navigation.selected_index = selected_index
         self.mobile_navigation.value = module_name
         self._render_content()
+        # A network round trip must never block navigation.  The cached view is
+        # displayed first and cross-session changes are reconciled afterwards.
+        self.page.run_thread(self._refresh_active_if_stale, module_name)
 
     def _summary_view(self) -> ft.Control:
         summary = fetch_one(
@@ -259,6 +268,21 @@ class Container:
             spacing=20,
         )
 
+    def _loading_view(self) -> ft.Control:
+        return ft.Container(
+            expand=True,
+            alignment=ft.Alignment(0, 0),
+            content=ft.Column(
+                [
+                    ft.ProgressRing(color=PALETTE["primary"]),
+                    ft.Text("Preparando el punto de venta…", color=PALETTE["muted"]),
+                ],
+                tight=True,
+                spacing=12,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
     def _placeholder_view(self, title: str) -> ft.Control:
         return ft.Column(
             [
@@ -336,15 +360,41 @@ class Container:
             # explicit import callback still invalidates the current session.
             return None
 
-    def _sync_data_version(self) -> None:
+    def _sync_data_version(self, force: bool = True) -> bool:
+        now = time.monotonic()
+        if not force and now - self._last_version_check < self._version_check_interval:
+            return False
         latest = self._read_data_version()
+        self._last_version_check = now
         if latest is None:
-            return
-        if self._data_version is not None and latest != self._data_version:
+            return False
+        changed = self._data_version is not None and latest != self._data_version
+        if changed:
             self.view_cache.clear()
             self._allowed_modules = None
             self.company = get_company_info(self.context.organization_id)
         self._data_version = latest
+        return changed
+
+    def _refresh_active_if_stale(self, requested_module: str) -> None:
+        """Refresh a changed tenant in the background without delaying clicks."""
+        if not self._version_lock.acquire(blocking=False):
+            return
+        try:
+            if not self._sync_data_version(force=False):
+                return
+            if self.active_module != requested_module:
+                return
+            registry = self._module_registry()
+            builder = registry.get(requested_module, self._summary_view)
+            refreshed = apply_visual_theme(builder())
+            if self.active_module != requested_module:
+                return
+            self.view_cache[requested_module] = refreshed
+            self.content.content = refreshed
+            self.page.update(self.content)
+        finally:
+            self._version_lock.release()
 
     def _data_updated(self) -> None:
         """Discard preloaded views after imports or writes from configuration."""
@@ -366,6 +416,7 @@ class Container:
 
     def _preload_views(self) -> None:
         """Build screens while the user reads the dashboard, not after a click."""
+        self._sync_data_version(force=True)
         preload_version = self._data_version
         registry = self._module_registry()
         priority = [
@@ -390,7 +441,7 @@ class Container:
                 prepared = apply_visual_theme(registry[module_name]())
                 # An import or a write from another session may finish while a
                 # screen is being prepared. Never put that stale screen back.
-                if self._read_data_version() != preload_version:
+                if self._data_version != preload_version:
                     return
                 # A fast user click may have populated it while we were building.
                 self.view_cache.setdefault(module_name, prepared)
@@ -398,6 +449,23 @@ class Container:
                 # Do not affect the active screen; a normal navigation will retry
                 # and surface the original error in its usual context.
                 continue
+
+    def _load_initial_views(self) -> None:
+        """Render the dashboard after mount, then warm the operational views."""
+        try:
+            dashboard = apply_visual_theme(self._summary_view())
+            self.view_cache["dashboard"] = dashboard
+            if self.active_module == "dashboard":
+                self.content.content = dashboard
+                self.page.update(self.content)
+        finally:
+            self._preload_views()
+
+    def start(self) -> None:
+        if self._preload_started:
+            return
+        self._preload_started = True
+        self.page.run_thread(self._load_initial_views)
 
     def _sidebar(self) -> ft.Control:
         logo = image_base64(self.company["image_path"], DEFAULT_COMPANY_LOGO)
@@ -541,10 +609,7 @@ class Container:
             self.page.update()
 
     def build(self) -> ft.Control:
-        self._render_content()
+        self.content.content = apply_visual_theme(self._loading_view())
         self.page.on_resize = self._on_resize
         self._apply_layout(force=True)
-        if not self._preload_started:
-            self._preload_started = True
-            self.page.run_thread(self._preload_views)
         return self.root
