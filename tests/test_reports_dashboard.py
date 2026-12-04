@@ -1,5 +1,8 @@
 import datetime
 import unittest
+from unittest.mock import patch
+
+import flet as ft
 
 from reportes import Reportes
 
@@ -59,6 +62,24 @@ class ReportsDashboardTests(unittest.TestCase):
         self.assertEqual(summary["units"], 4)
         self.assertEqual(summary["products"]["Arroz"]["sales"], 140)
         self.assertEqual(summary["products"]["Sal"]["sales"], 90)
+
+    def test_chart_is_rendered_as_portable_png(self):
+        reports = Reportes.__new__(Reportes)
+        reports.organization_id = "org-test"
+        reports.chart_note = ft.Text("")
+
+        with patch("reportes.format_currency", side_effect=lambda value, _org: f"${value:,.0f}"):
+            chart = reports._build_performance_chart(
+                {
+                    "2026-12-03": {"sales": 10000, "cost": 6000, "profit": 4000},
+                    "2026-12-04": {"sales": 15000, "cost": 8000, "profit": 7000},
+                }
+            )
+
+        self.assertIsInstance(chart, ft.Image)
+        self.assertIsInstance(chart.src, bytes)
+        self.assertTrue(chart.src.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn("Barras:", reports.chart_note.value)
 
 
 if __name__ == "__main__":

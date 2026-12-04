@@ -1,8 +1,8 @@
 import datetime
 from collections import defaultdict
+from io import BytesIO
 
 import flet as ft
-import flet_charts as fch
 
 from flet_utils import PALETTE, fetch_all, fetch_one, format_currency, page_title, shell_card, stat_card, table_view
 from tenant_context import TenantContext
@@ -117,61 +117,124 @@ class Reportes:
                 content=ft.Text("Sin datos para graficar.", color=PALETTE["muted"]),
             )
 
-        days = sorted(daily)[-31:]
+        days = sorted(daily)[-14:]
         truncated = len(daily) > len(days)
         self.chart_note.value = (
-            "Se muestran los ultimos 31 dias con ventas del periodo."
+            "Se muestran los ultimos 14 dias con ventas del periodo para mantener el grafico legible."
             if truncated
-            else "Ventas cobradas, costo vendido y utilidad bruta por dia."
+            else "Barras: ventas cobradas y costo vendido. Linea: utilidad bruta diaria."
         )
-        maximum = max(
-            [daily[day][metric] for day in days for metric in ("sales", "cost", "profit")]
-            + [1.0]
-        )
-        minimum = min(
-            [daily[day]["profit"] for day in days] + [0.0]
-        )
-        padding = max(maximum * 0.08, 1.0)
-        label_step = max(1, len(days) // 6)
-        labels = [
-            fch.ChartAxisLabel(
-                value=index,
-                label=ft.Text(day[5:], size=11, color=PALETTE["muted"]),
-            )
-            for index, day in enumerate(days)
-            if index % label_step == 0 or index == len(days) - 1
-        ]
+        # Render the chart server-side.  A PNG is reliable in every Flet web
+        # client, including browsers where extension chart controls stay blank.
+        import matplotlib
 
-        def series(metric: str, color: str, label: str) -> fch.LineChartData:
-            return fch.LineChartData(
-                points=[
-                    fch.LineChartDataPoint(
-                        index,
-                        daily[day][metric],
-                        tooltip=f"{day} · {label}: {format_currency(daily[day][metric], self.organization_id)}",
-                    )
-                    for index, day in enumerate(days)
-                ],
-                color=color,
-                stroke_width=3,
-                curved=True,
-                point=True,
-            )
+        matplotlib.use("Agg")
+        from matplotlib import pyplot as plt
+        from matplotlib.ticker import FuncFormatter
+        import numpy as np
 
-        return fch.LineChart(
-            data_series=[
-                series("sales", PALETTE["primary"], "Ventas"),
-                series("cost", PALETTE["accent"], "Costo"),
-                series("profit", PALETTE["success"], "Utilidad"),
-            ],
-            min_x=0,
-            max_x=max(len(days) - 1, 1),
-            min_y=minimum - padding if minimum < 0 else 0,
-            max_y=maximum + padding,
-            bottom_axis=fch.ChartAxis(labels=labels, label_size=32),
-            left_axis=fch.ChartAxis(show_labels=False, label_size=12),
-            interactive=True,
-            expand=True,
+        positions = np.arange(len(days))
+        sales = [daily[day]["sales"] for day in days]
+        costs = [daily[day]["cost"] for day in days]
+        profits = [daily[day]["profit"] for day in days]
+
+        figure, axis = plt.subplots(figsize=(12, 5.4), dpi=140)
+        figure.patch.set_facecolor("#FFFFFF")
+        axis.set_facecolor("#FFFFFF")
+        width = 0.34
+        sales_bars = axis.bar(
+            positions - width / 2,
+            sales,
+            width,
+            color=PALETTE["primary"],
+            label="Ventas cobradas",
+            zorder=3,
+        )
+        cost_bars = axis.bar(
+            positions + width / 2,
+            costs,
+            width,
+            color=PALETTE["accent"],
+            label="Costo vendido",
+            zorder=3,
+        )
+        axis.plot(
+            positions,
+            profits,
+            color=PALETTE["success"],
+            linewidth=3,
+            marker="o",
+            markersize=6,
+            label="Utilidad bruta",
+            zorder=4,
+        )
+        axis.axhline(0, color="#64748B", linewidth=1.2, zorder=2)
+        axis.grid(axis="y", color="#D4E0F0", linewidth=0.9, linestyle="--", alpha=0.9, zorder=1)
+        axis.set_xticks(positions, [day[5:] for day in days], rotation=0)
+        axis.set_xlabel("Fecha (mes-dia)", color=PALETTE["muted"], fontweight="bold")
+        axis.set_ylabel("Monto", color=PALETTE["muted"], fontweight="bold")
+        axis.set_title(
+            "Ventas, costos y utilidad por dia",
+            loc="left",
+            fontsize=14,
+            fontweight="bold",
+            color=PALETTE["text"],
+            pad=16,
+        )
+        axis.yaxis.set_major_formatter(
+            FuncFormatter(lambda value, _position: format_currency(value, self.organization_id))
+        )
+        axis.tick_params(axis="both", colors=PALETTE["muted"], labelsize=9)
+        for side in ("top", "right"):
+            axis.spines[side].set_visible(False)
+        axis.spines["left"].set_color(PALETTE["border"])
+        axis.spines["bottom"].set_color(PALETTE["border"])
+
+        def label_bars(bars) -> None:
+            for bar in bars:
+                value = float(bar.get_height())
+                axis.annotate(
+                    format_currency(value, self.organization_id),
+                    (bar.get_x() + bar.get_width() / 2, value),
+                    xytext=(0, 4),
+                    textcoords="offset points",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7,
+                    color=PALETTE["text"],
+                    rotation=90 if len(days) > 8 else 0,
+                )
+
+        label_bars(sales_bars)
+        label_bars(cost_bars)
+        for index, value in enumerate(profits):
+            axis.annotate(
+                format_currency(value, self.organization_id),
+                (positions[index], value),
+                xytext=(0, -14 if value >= 0 else 8),
+                textcoords="offset points",
+                ha="center",
+                va="top" if value >= 0 else "bottom",
+                fontsize=8,
+                fontweight="bold",
+                color=PALETTE["success"] if value >= 0 else PALETTE["danger"],
+            )
+        axis.legend(
+            loc="upper center",
+            bbox_to_anchor=(0.5, -0.16),
+            ncol=3,
+            frameon=False,
+            fontsize=9,
+        )
+        figure.tight_layout(rect=(0, 0.06, 1, 1))
+        image = BytesIO()
+        figure.savefig(image, format="png", bbox_inches="tight", facecolor=figure.get_facecolor())
+        plt.close(figure)
+
+        return ft.Image(
+            src=image.getvalue(),
+            fit=ft.BoxFit.CONTAIN,
+            semantics_label="Grafico diario de ventas, costos y utilidad bruta",
         )
 
     @staticmethod
