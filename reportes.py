@@ -139,7 +139,9 @@ class Reportes:
         costs = [daily[day]["cost"] for day in days]
         profits = [daily[day]["profit"] for day in days]
 
-        figure, axis = plt.subplots(figsize=(12, 5.4), dpi=140)
+        # The chart is scaled down by responsive web layouts, so typography
+        # must be deliberately larger than Matplotlib's desktop defaults.
+        figure, axis = plt.subplots(figsize=(12, 4.7), dpi=180)
         figure.patch.set_facecolor("#FFFFFF")
         axis.set_facecolor("#FFFFFF")
         width = 0.34
@@ -163,29 +165,31 @@ class Reportes:
             positions,
             profits,
             color=PALETTE["success"],
-            linewidth=3,
+            linewidth=4,
             marker="o",
-            markersize=6,
+            markersize=9,
             label="Utilidad bruta",
             zorder=4,
         )
-        axis.axhline(0, color="#64748B", linewidth=1.2, zorder=2)
-        axis.grid(axis="y", color="#D4E0F0", linewidth=0.9, linestyle="--", alpha=0.9, zorder=1)
+        axis.axhline(0, color="#64748B", linewidth=1.6, zorder=2)
+        axis.grid(axis="y", color="#D4E0F0", linewidth=1.2, linestyle="--", alpha=0.95, zorder=1)
         axis.set_xticks(positions, [day[5:] for day in days], rotation=0)
-        axis.set_xlabel("Fecha (mes-dia)", color=PALETTE["muted"], fontweight="bold")
-        axis.set_ylabel("Monto", color=PALETTE["muted"], fontweight="bold")
+        axis.set_xlabel("Fecha (mes-dia)", color=PALETTE["muted"], fontsize=15, fontweight="bold", labelpad=10)
+        axis.set_ylabel("Monto", color=PALETTE["muted"], fontsize=15, fontweight="bold", labelpad=10)
         axis.set_title(
             "Ventas, costos y utilidad por dia",
             loc="left",
-            fontsize=14,
+            fontsize=20,
             fontweight="bold",
             color=PALETTE["text"],
-            pad=16,
+            pad=18,
         )
         axis.yaxis.set_major_formatter(
             FuncFormatter(lambda value, _position: format_currency(value, self.organization_id))
         )
-        axis.tick_params(axis="both", colors=PALETTE["muted"], labelsize=9)
+        axis.tick_params(axis="both", colors=PALETTE["muted"], labelsize=13, width=1.2)
+        for tick_label in [*axis.get_xticklabels(), *axis.get_yticklabels()]:
+            tick_label.set_fontweight("medium")
         for side in ("top", "right"):
             axis.spines[side].set_visible(False)
         axis.spines["left"].set_color(PALETTE["border"])
@@ -197,37 +201,40 @@ class Reportes:
                 axis.annotate(
                     format_currency(value, self.organization_id),
                     (bar.get_x() + bar.get_width() / 2, value),
-                    xytext=(0, 4),
+                    xytext=(0, 7),
                     textcoords="offset points",
                     ha="center",
                     va="bottom",
-                    fontsize=7,
+                    fontsize=11,
+                    fontweight="bold",
                     color=PALETTE["text"],
                     rotation=90 if len(days) > 8 else 0,
                 )
 
         label_bars(sales_bars)
         label_bars(cost_bars)
+        chart_peak = max([*sales, *costs, *profits, 1.0])
         for index, value in enumerate(profits):
+            label_above = value <= chart_peak * 0.15
             axis.annotate(
                 format_currency(value, self.organization_id),
                 (positions[index], value),
-                xytext=(0, -14 if value >= 0 else 8),
+                xytext=(0, 12 if label_above else -18),
                 textcoords="offset points",
                 ha="center",
-                va="top" if value >= 0 else "bottom",
-                fontsize=8,
+                va="bottom" if label_above else "top",
+                fontsize=12,
                 fontweight="bold",
                 color=PALETTE["success"] if value >= 0 else PALETTE["danger"],
             )
         axis.legend(
             loc="upper center",
-            bbox_to_anchor=(0.5, -0.16),
+            bbox_to_anchor=(0.5, -0.22),
             ncol=3,
             frameon=False,
-            fontsize=9,
+            fontsize=13,
         )
-        figure.tight_layout(rect=(0, 0.06, 1, 1))
+        figure.tight_layout(rect=(0, 0.1, 1, 1))
         image = BytesIO()
         figure.savefig(image, format="png", bbox_inches="tight", facecolor=figure.get_facecolor())
         plt.close(figure)
