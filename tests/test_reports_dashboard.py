@@ -1,3 +1,4 @@
+import base64
 import datetime
 import unittest
 from unittest.mock import patch
@@ -77,8 +78,11 @@ class ReportsDashboardTests(unittest.TestCase):
             )
 
         self.assertIsInstance(chart, ft.Image)
-        self.assertIsInstance(chart.src, bytes)
-        self.assertTrue(chart.src.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIsInstance(chart.src, str)
+        self.assertTrue(chart.src.startswith("data:image/png;base64,"))
+        payload = chart.src.removeprefix("data:image/png;base64,")
+        self.assertTrue(base64.b64decode(payload).startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertTrue(chart.expand)
         self.assertIn("Barras:", reports.chart_note.value)
 
 

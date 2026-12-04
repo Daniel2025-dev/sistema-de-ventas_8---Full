@@ -1,3 +1,4 @@
+import base64
 import datetime
 from collections import defaultdict
 from io import BytesIO
@@ -230,10 +231,22 @@ class Reportes:
         image = BytesIO()
         figure.savefig(image, format="png", bbox_inches="tight", facecolor=figure.get_facecolor())
         plt.close(figure)
+        image_data_uri = "data:image/png;base64," + base64.b64encode(image.getvalue()).decode("ascii")
 
         return ft.Image(
-            src=image.getvalue(),
+            # Raw bytes travel as MessagePack binary and the Flet web client can
+            # leave them blank.  An explicit data URI is portable in browsers.
+            src=image_data_uri,
             fit=ft.BoxFit.CONTAIN,
+            expand=True,
+            anti_alias=True,
+            error_content=ft.Container(
+                alignment=ft.Alignment(0, 0),
+                content=ft.Text(
+                    "No fue posible mostrar el grafico. Pulsa Actualizar para reintentar.",
+                    color=PALETTE["danger"],
+                ),
+            ),
             semantics_label="Grafico diario de ventas, costos y utilidad bruta",
         )
 
