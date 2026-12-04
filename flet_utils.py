@@ -1171,13 +1171,30 @@ def stat_card(title: str, value: str, icon: str, tone: str = "primary") -> ft.Co
                 ),
                 ft.Column(
                     [
-                        ft.Text(title, size=13, color=PALETTE["muted"]),
-                        ft.Text(value, size=24, weight=ft.FontWeight.BOLD),
+                        ft.Text(
+                            title,
+                            size=13,
+                            color=PALETTE["muted"],
+                            max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                            tooltip=title,
+                        ),
+                        ft.Text(
+                            value,
+                            size=22,
+                            weight=ft.FontWeight.BOLD,
+                            max_lines=1,
+                            no_wrap=True,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                            tooltip=value,
+                        ),
                     ],
                     spacing=2,
                     expand=True,
+                    alignment=ft.MainAxisAlignment.CENTER,
                 ),
-            ]
+            ],
+            spacing=12,
         ),
     )
 

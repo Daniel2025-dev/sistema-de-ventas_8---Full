@@ -61,9 +61,9 @@ class Reportes:
         costo_inventario = float(fetch_scalar("SELECT IFNULL(SUM(costo * stock), 0) FROM inventario WHERE organization_id=?", (self.organization_id,), default=0))
 
         self.summary_section.controls = [
-            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Ventas totales", format_currency(total_ventas, self.organization_id), ft.Icons.PAYMENTS_OUTLINED, "secondary")),
-            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Ganancias", format_currency(ganancia_total, self.organization_id), ft.Icons.TRENDING_UP_OUTLINED, "success")),
-            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Costo ventas", format_currency(costo_ventas, self.organization_id), ft.Icons.ANALYTICS_OUTLINED, "accent")),
+            ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Ventas totales", format_currency(total_ventas, self.organization_id), ft.Icons.PAYMENTS_OUTLINED, "secondary")),
+            ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Ganancias", format_currency(ganancia_total, self.organization_id), ft.Icons.TRENDING_UP_OUTLINED, "success")),
+            ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Costo ventas", format_currency(costo_ventas, self.organization_id), ft.Icons.ANALYTICS_OUTLINED, "accent")),
             ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Costo inventario", format_currency(costo_inventario, self.organization_id), ft.Icons.INVENTORY_2_OUTLINED, "primary")),
             ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Productos vendidos", str(total_productos_vendidos), ft.Icons.SHOPPING_CART_OUTLINED, "secondary")),
         ]
