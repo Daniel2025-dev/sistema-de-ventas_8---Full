@@ -6,7 +6,7 @@ from pathlib import Path
 import flet as ft
 
 from database import transaction
-from flet_utils import PALETTE, close_dialog, execute, expiry_badge, fetch_all, fetch_one, normalize_expiry_date, page_title, responsive_dialog_height, responsive_dialog_width, shell_card, show_dialog, table_view
+from flet_utils import PALETTE, close_dialog, execute, expiry_badge, fetch_all, fetch_one, format_currency, normalize_expiry_date, page_title, responsive_dialog_height, responsive_dialog_width, shell_card, show_dialog, table_view
 from tenant_context import TenantContext
 from supabase_service import upload_public_bytes
 
@@ -513,7 +513,7 @@ class Inventario:
                     ft.DataCell(ft.Text(self._normalize_code(row["codigo"]))),
                     ft.DataCell(ft.Text(self._normalize_code(row.get("codigo_barras", "")))),
                     ft.DataCell(ft.Text(str(row["proveedor"]))),
-                    ft.DataCell(ft.Text(f"{float(row['precio']):,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(row["precio"], self.organization_id))),
                     ft.DataCell(ft.Text(str(row.get("entries") or 0))),
                     ft.DataCell(ft.Text(str(row.get("exits") or 0))),
                     ft.DataCell(ft.Text(str(row["stock"]))),

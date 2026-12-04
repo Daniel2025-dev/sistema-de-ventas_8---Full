@@ -18,7 +18,7 @@ class Gastos(SimpleCrudModule):
             id_field="ID",
             fields=[
                 FieldSpec("concepto", "Concepto"),
-                FieldSpec("valor", "Valor"),
+                FieldSpec("valor", "Valor", kind="money"),
                 FieldSpec("entidad", "Entidad"),
                 FieldSpec("fecha", "Fecha"),
             ],

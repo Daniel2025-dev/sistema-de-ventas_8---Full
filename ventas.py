@@ -21,6 +21,7 @@ from flet_utils import (
     expiry_badge,
     fetch_all,
     fetch_one,
+    format_currency,
     fetch_scalar,
     get_company_info,
     get_currency_symbol,
@@ -99,7 +100,7 @@ class Ventas:
         self.label_stock = ft.Text("Stock: -", color=PALETTE["muted"])
         self.label_numero_factura = ft.Text(str(self.numero_factura), size=18, weight=ft.FontWeight.BOLD)
         self.label_precio_total = ft.Text(
-            f"Precio a pagar: {self.currency} 0.00",
+            f"Precio a pagar: {format_currency(0, self.organization_id)}",
             size=22,
             weight=ft.FontWeight.BOLD,
         )
@@ -692,20 +693,20 @@ class Ventas:
         return sum(item["total"] for item in self.cart)
 
     def _money(self, amount: float) -> str:
-        return f"{self.currency} {amount:,.2f}"
+        return format_currency(amount, getattr(self, "organization_id", None))
 
-    @staticmethod
-    def _cart_values(item: dict) -> list[str]:
+    def _cart_values(self, item: dict) -> list[str]:
+        organization_id = getattr(self, "organization_id", None)
         return [
             str(item["factura"]),
             item["cliente"],
             item["producto"],
             str(item.get("lote") or ""),
             str(item.get("fecha_vencimiento") or ""),
-            f"{item['precio']:,.2f}",
+            format_currency(item["precio"], organization_id, include_symbol=False),
             str(item["cantidad"]),
-            f"{item['impuesto']:,.2f}",
-            f"{item['total']:,.2f}",
+            format_currency(item["impuesto"], organization_id, include_symbol=False),
+            format_currency(item["total"], organization_id, include_symbol=False),
         ]
 
     def _build_cart_row(self, index: int, item: dict) -> ft.DataRow:
@@ -1455,7 +1456,7 @@ class Ventas:
                 cells=[
                     ft.DataCell(ft.Text(str(row["factura"]))),
                     ft.DataCell(ft.Text(row["cliente"])),
-                    ft.DataCell(ft.Text(f"{row['total']:,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(row["total"], self.organization_id))),
                     ft.DataCell(ft.Text(row["fecha"])),
                     ft.DataCell(ft.Text(row["hora"])),
                     ft.DataCell(ft.Text(row["cajero"])),
@@ -1487,10 +1488,10 @@ class Ventas:
                         ft.DataCell(ft.Text(str(row.get("lote") or ""))),
                         ft.DataCell(ft.Text(str(row.get("fecha_vencimiento") or ""))),
                         ft.DataCell(expiry_badge(row.get("fecha_vencimiento"))),
-                        ft.DataCell(ft.Text(f"{float(row['precio']):,.2f}")),
+                        ft.DataCell(ft.Text(format_currency(row["precio"], self.organization_id))),
                         ft.DataCell(ft.Text(str(row["cantidad"]))),
-                        ft.DataCell(ft.Text(f"{float(row['impuesto'] or 0):,.2f}")),
-                        ft.DataCell(ft.Text(f"{float(row['total']):,.2f}")),
+                        ft.DataCell(ft.Text(format_currency(row["impuesto"], self.organization_id))),
+                        ft.DataCell(ft.Text(format_currency(row["total"], self.organization_id))),
                         ft.DataCell(ft.Text(str(row["medio_pago"] or ""))),
                     ]
                 )

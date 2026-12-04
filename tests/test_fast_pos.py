@@ -47,7 +47,7 @@ class FastPosTests(unittest.TestCase):
 
         self.assertIs(sales.cart_table.rows[0], first_row)
         self.assertEqual(first_row.cells[6].content.value, "2")
-        self.assertEqual(first_row.cells[8].content.value, "2,000.00")
+        self.assertEqual(first_row.cells[8].content.value, "2.000")
         self.assertIn(sales.entry_cantidad, sales.page.update.call_args.args)
 
     def test_exact_quantity_can_be_applied_after_one_scan(self):

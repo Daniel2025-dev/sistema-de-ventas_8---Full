@@ -114,6 +114,7 @@ class Configuracion:
             fields=[
                 FieldSpec("nombre", "Nombre"),
                 FieldSpec("simbolo", "Simbolo"),
+                FieldSpec("decimales", "Decimales", kind="dropdown", options=["0", "2"]),
             ],
             context=context,
         )

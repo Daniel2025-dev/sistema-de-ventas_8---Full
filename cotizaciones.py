@@ -4,7 +4,7 @@ from collections import defaultdict
 import flet as ft
 from database import next_document_number, transaction
 
-from flet_utils import DOCUMENT_TYPES, PALETTE, close_dialog, execute, expiry_badge, fetch_all, fetch_one, get_currency_symbol, page_title, responsive_dialog_height, responsive_dialog_width, shell_card, show_dialog, table_view
+from flet_utils import DOCUMENT_TYPES, PALETTE, close_dialog, execute, expiry_badge, fetch_all, fetch_one, format_currency, get_currency_symbol, page_title, responsive_dialog_height, responsive_dialog_width, shell_card, show_dialog, table_view
 from tenant_context import TenantContext
 
 
@@ -29,7 +29,7 @@ class Cotizaciones:
         )
         self.entry_cantidad = ft.TextField(label="Cantidad", value="1", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
         self.stock_label = ft.Text("Stock: -", color=PALETTE["muted"])
-        self.total_label = ft.Text(f"Total cotizacion: {self.currency} 0.00", size=22, weight=ft.FontWeight.BOLD)
+        self.total_label = ft.Text(f"Total cotizacion: {format_currency(0, self.organization_id)}", size=22, weight=ft.FontWeight.BOLD)
         self.numero_label = ft.Text(str(self.numero_factura), size=18, weight=ft.FontWeight.BOLD)
         self.filter_quote = ft.TextField(label="Cotizacion", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
         self.filter_client = ft.TextField(label="Cliente", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
@@ -214,17 +214,17 @@ class Cotizaciones:
                     ft.DataCell(ft.Text(item["producto"])),
                     ft.DataCell(ft.Text(str(item.get("lote") or ""))),
                     ft.DataCell(ft.Text(str(item.get("fecha_vencimiento") or ""))),
-                    ft.DataCell(ft.Text(f"{item['precio']:,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(item["precio"], self.organization_id))),
                     ft.DataCell(ft.Text(str(item["cantidad"]))),
-                    ft.DataCell(ft.Text(f"{item['impuesto']:,.2f}")),
-                    ft.DataCell(ft.Text(f"{item['total']:,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(item["impuesto"], self.organization_id))),
+                    ft.DataCell(ft.Text(format_currency(item["total"], self.organization_id))),
                 ],
                 selected=index == self.selected_cart_index,
                 on_select_change=lambda event, index=index: self.seleccionar_cart(index),
             )
             for index, item in enumerate(self.cart)
         ]
-        self.total_label.value = f"Total cotizacion: {self.currency} {self.calcular_total():,.2f}"
+        self.total_label.value = f"Total cotizacion: {format_currency(self.calcular_total(), self.organization_id)}"
         self.page.update()
 
     def registrar_cotizacion(self, _: ft.ControlEvent | None = None) -> None:
@@ -304,7 +304,7 @@ class Cotizaciones:
                 cells=[
                     ft.DataCell(ft.Text(str(row["cotizacion"]))),
                     ft.DataCell(ft.Text(row["cliente"])),
-                    ft.DataCell(ft.Text(f"{row['total']:,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(row["total"], self.organization_id))),
                     ft.DataCell(ft.Text(row["fecha"])),
                     ft.DataCell(ft.Text(row["hora"])),
                     ft.DataCell(ft.Text(row["cajero"])),
@@ -344,10 +344,10 @@ class Cotizaciones:
                                         ft.DataCell(ft.Text(str(row.get("lote") or ""))),
                                         ft.DataCell(ft.Text(str(row.get("fecha_vencimiento") or ""))),
                                         ft.DataCell(expiry_badge(row.get("fecha_vencimiento"))),
-                                        ft.DataCell(ft.Text(f"{float(row['precio']):,.2f}")),
+                                        ft.DataCell(ft.Text(format_currency(row["precio"], self.organization_id))),
                                         ft.DataCell(ft.Text(str(row["cantidad"]))),
-                                        ft.DataCell(ft.Text(f"{float(row['impuesto'] or 0):,.2f}")),
-                                        ft.DataCell(ft.Text(f"{float(row['total']):,.2f}")),
+                                        ft.DataCell(ft.Text(format_currency(row["impuesto"], self.organization_id))),
+                                        ft.DataCell(ft.Text(format_currency(row["total"], self.organization_id))),
                                     ]
                                 )
                                 for row in detalles

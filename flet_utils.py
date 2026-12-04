@@ -595,6 +595,8 @@ class SimpleCrudModule:
 
     def _display_value(self, row: dict[str, Any], field: FieldSpec) -> str:
         value = row.get(field.name, "")
+        if field.kind == "money":
+            return format_currency(value or 0, self.organization_id)
         return "" if value is None else str(value)
 
     def refresh(self) -> None:
@@ -681,6 +683,8 @@ class SimpleCrudModule:
         except Exception as error:
             self._notify(f"No se pudo guardar el registro: {error}", error=True)
             return
+        if self.table_name == "moneda":
+            invalidate_reference_caches()
         self.clear_form()
         self.refresh()
 
@@ -1041,6 +1045,10 @@ def ensure_app_schema() -> None:
         if "lote" not in cotizaciones_columns:
             cursor.execute("ALTER TABLE cotizaciones ADD COLUMN lote TEXT")
 
+        moneda_columns = {row["name"] for row in fetch_all("PRAGMA table_info(moneda)")}
+        if "decimales" not in moneda_columns:
+            cursor.execute("ALTER TABLE moneda ADD COLUMN decimales INTEGER NOT NULL DEFAULT 0")
+
         # Keep the local/offline database responsive with the same tenant-first
         # access paths used in PostgreSQL production.
         for index_sql in (
@@ -1082,17 +1090,49 @@ def get_company_info(organization_id: str | None = None) -> dict[str, str]:
 
 
 @lru_cache(maxsize=128)
-def get_currency_symbol(organization_id: str | None = None) -> str:
+def get_currency_config(organization_id: str | None = None) -> dict[str, Any]:
     where = " WHERE organization_id=?" if organization_id else ""
-    return fetch_scalar(
-        "SELECT simbolo FROM moneda" + where + " ORDER BY id LIMIT 1",
-        (organization_id,) if organization_id else (), default="$",
-    )
+    params = (organization_id,) if organization_id else ()
+    try:
+        row = fetch_one(
+            "SELECT simbolo, decimales FROM moneda" + where + " ORDER BY id LIMIT 1",
+            params,
+        ) or {}
+    except Exception:
+        # Compatible during rolling deploys and with an older local SQLite file.
+        row = fetch_one(
+            "SELECT simbolo FROM moneda" + where + " ORDER BY id LIMIT 1",
+            params,
+        ) or {}
+    return {
+        "symbol": str(row.get("simbolo") or "$"),
+        "decimals": max(0, min(4, int(row.get("decimales") or 0))),
+    }
+
+
+def get_currency_symbol(organization_id: str | None = None) -> str:
+    return str(get_currency_config(organization_id)["symbol"])
+
+
+def format_currency(
+    amount: Any,
+    organization_id: str | None = None,
+    *,
+    include_symbol: bool = True,
+) -> str:
+    """Format money with Chilean separators without changing stored values."""
+    config = get_currency_config(organization_id)
+    decimals = int(config["decimals"])
+    number = float(amount or 0)
+    formatted = f"{number:,.{decimals}f}"
+    # Python uses 1,234.56; es-CL uses 1.234,56.
+    formatted = formatted.replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
+    return f"{config['symbol']}{formatted}" if include_symbol else formatted
 
 
 def invalidate_reference_caches() -> None:
     get_company_info.cache_clear()
-    get_currency_symbol.cache_clear()
+    get_currency_config.cache_clear()
 
 
 def page_title(title: str, subtitle: str | None = None) -> ft.Control:

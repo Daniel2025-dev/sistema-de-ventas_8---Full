@@ -14,6 +14,7 @@ from flet_utils import (
     fetch_all,
     fetch_one,
     fetch_scalar,
+    format_currency,
     get_company_info,
     image_base64,
     page_title,
@@ -202,7 +203,7 @@ class Container:
                             col={"xs": 12, "md": 6, "xl": 3},
                             content=stat_card(
                                 "Gastos",
-                                f"{total_gastos:.2f}",
+                                format_currency(total_gastos, self.context.organization_id),
                                 ft.Icons.RECEIPT_LONG_OUTLINED,
                                 "accent",
                             ),

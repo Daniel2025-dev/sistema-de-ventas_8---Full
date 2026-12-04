@@ -2,7 +2,7 @@ import datetime
 
 import flet as ft
 
-from flet_utils import PALETTE, fetch_all, fetch_scalar, page_title, shell_card, stat_card, table_view
+from flet_utils import PALETTE, fetch_all, fetch_scalar, format_currency, page_title, shell_card, stat_card, table_view
 from tenant_context import TenantContext
 
 
@@ -61,10 +61,10 @@ class Reportes:
         costo_inventario = float(fetch_scalar("SELECT IFNULL(SUM(costo * stock), 0) FROM inventario WHERE organization_id=?", (self.organization_id,), default=0))
 
         self.summary_section.controls = [
-            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Ventas totales", f"{total_ventas:,.2f}", ft.Icons.PAYMENTS_OUTLINED, "secondary")),
-            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Ganancias", f"{ganancia_total:,.2f}", ft.Icons.TRENDING_UP_OUTLINED, "success")),
-            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Costo ventas", f"{costo_ventas:,.2f}", ft.Icons.ANALYTICS_OUTLINED, "accent")),
-            ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Costo inventario", f"{costo_inventario:,.2f}", ft.Icons.INVENTORY_2_OUTLINED, "primary")),
+            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Ventas totales", format_currency(total_ventas, self.organization_id), ft.Icons.PAYMENTS_OUTLINED, "secondary")),
+            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Ganancias", format_currency(ganancia_total, self.organization_id), ft.Icons.TRENDING_UP_OUTLINED, "success")),
+            ft.Container(col={"xs": 12, "md": 6, "xl": 2}, content=stat_card("Costo ventas", format_currency(costo_ventas, self.organization_id), ft.Icons.ANALYTICS_OUTLINED, "accent")),
+            ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Costo inventario", format_currency(costo_inventario, self.organization_id), ft.Icons.INVENTORY_2_OUTLINED, "primary")),
             ft.Container(col={"xs": 12, "md": 6, "xl": 3}, content=stat_card("Productos vendidos", str(total_productos_vendidos), ft.Icons.SHOPPING_CART_OUTLINED, "secondary")),
         ]
 
@@ -84,7 +84,7 @@ class Reportes:
                 cells=[
                     ft.DataCell(ft.Text(str(row["producto"]))),
                     ft.DataCell(ft.Text(str(row["cantidad"]))),
-                    ft.DataCell(ft.Text(f"{float(row['ventas'] or 0):,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(row["ventas"], self.organization_id))),
                 ]
             )
             for row in productos
@@ -103,10 +103,10 @@ class Reportes:
             ft.DataRow(
                 cells=[
                     ft.DataCell(ft.Text(str(row["fecha_apertura"] or ""))),
-                    ft.DataCell(ft.Text(f"{float(row['monto_inicial'] or 0):,.2f}")),
-                    ft.DataCell(ft.Text(f"{float(row['total_en_caja'] or 0):,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(row["monto_inicial"], self.organization_id))),
+                    ft.DataCell(ft.Text(format_currency(row["total_en_caja"], self.organization_id))),
                     ft.DataCell(ft.Text(str(row["estado"] or ""))),
-                    ft.DataCell(ft.Text(f"{float(row['total_ventas_acumuladas'] or 0):,.2f}")),
+                    ft.DataCell(ft.Text(format_currency(row["total_ventas_acumuladas"], self.organization_id))),
                     ft.DataCell(ft.Text(str(row["fecha_cierre"] or ""))),
                 ]
             )
