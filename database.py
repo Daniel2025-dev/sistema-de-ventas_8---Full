@@ -118,17 +118,17 @@ class ConnectionAdapter:
 def _postgres_pool() -> Any:
     """Reuse TLS database connections instead of reconnecting on every click."""
     global _pool
-    if _pool is not None:
+    if _pool is not None and not bool(getattr(_pool, "closed", False)):
         return _pool
     with _pool_lock:
-        if _pool is None:
+        if _pool is None or bool(getattr(_pool, "closed", False)):
             try:
                 from psycopg_pool import ConnectionPool
             except ImportError as error:
                 raise RuntimeError(
                     "DATABASE_URL usa PostgreSQL, pero falta instalar psycopg-pool."
                 ) from error
-            _pool = ConnectionPool(
+            candidate = ConnectionPool(
                 conninfo=database_url(),
                 min_size=1,
                 max_size=int(os.getenv("DATABASE_POOL_SIZE", "8")),
@@ -137,8 +137,24 @@ def _postgres_pool() -> Any:
                 max_lifetime=1800,
                 open=True,
             )
-            _pool.wait(timeout=20)
+            try:
+                candidate.wait(timeout=20)
+            except Exception:
+                # Never retain a half-open/closed pool after a temporary
+                # PostgreSQL or network failure.
+                candidate.close()
+                _pool = None
+                raise
+            _pool = candidate
     return _pool
+
+
+def _discard_closed_pool(pool: Any) -> None:
+    """Forget only the failed pool; another thread may already have replaced it."""
+    global _pool
+    with _pool_lock:
+        if _pool is pool and bool(getattr(pool, "closed", False)):
+            _pool = None
 
 
 def connect(context: TenantContext | None = None) -> ConnectionAdapter:
@@ -151,7 +167,16 @@ def connect(context: TenantContext | None = None) -> ConnectionAdapter:
                 "Ejecute: pip install -r requirements.txt"
             ) from error
         pool = _postgres_pool()
-        connection = pool.getconn(timeout=15)
+        try:
+            connection = pool.getconn(timeout=15)
+        except Exception as error:
+            # A Render process can retain a closed pool after a transient DB
+            # disconnect. Recreate it once instead of breaking the user session.
+            if not bool(getattr(pool, "closed", False)) and "already closed" not in str(error).lower():
+                raise
+            _discard_closed_pool(pool)
+            pool = _postgres_pool()
+            connection = pool.getconn(timeout=15)
         adapter = ConnectionAdapter(connection, True, pool.putconn)
         if context:
             # SET LOCAL is transaction scoped: a pooled connection cannot leak the
