@@ -46,8 +46,8 @@ class Inventario:
             bgcolor=PALETTE["surface_alt"],
             options=[ft.dropdown.Option(row["nombre"]) for row in fetch_all("SELECT nombre FROM proveedores WHERE organization_id=? ORDER BY nombre", (self.organization_id,))],
         )
-        self.precio = ft.TextField(label="Precio", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
-        self.costo = ft.TextField(label="Costo", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
+        self.precio = ft.TextField(label="Precio de venta", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
+        self.costo = ft.TextField(label="Costo unitario", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
         self.stock = ft.TextField(label="Saldo actual", border_radius=16, filled=True, bgcolor=PALETTE["surface_alt"])
         self.fecha_vencimiento = ft.TextField(
             label="Fecha vencimiento",
@@ -116,7 +116,13 @@ class Inventario:
                 ft.DataColumn(ft.Text("Codigo")),
                 ft.DataColumn(ft.Text("Cod. barras")),
                 ft.DataColumn(ft.Text("Proveedor")),
-                ft.DataColumn(ft.Text("Precio")),
+                ft.DataColumn(ft.Text("Precio venta", tooltip="Precio de venta configurado"), numeric=True),
+                ft.DataColumn(ft.Text("Costo", tooltip="Costo unitario del producto"), numeric=True),
+                ft.DataColumn(ft.Text("Margen", tooltip="Precio de venta menos costo"), numeric=True),
+                ft.DataColumn(
+                    ft.Text("Margen %", tooltip="(Precio de venta - costo) / precio de venta"),
+                    numeric=True,
+                ),
                 ft.DataColumn(ft.Text("Entradas")),
                 ft.DataColumn(ft.Text("Salidas")),
                 ft.DataColumn(ft.Text("Saldo")),
@@ -460,6 +466,56 @@ class Inventario:
             self.image_feedback.color = PALETTE["muted"]
         self._update_preview()
 
+    @staticmethod
+    def _profit_metrics(price: object, cost: object) -> tuple[float, float]:
+        """Return gross profit and gross margin percentage for one unit."""
+        try:
+            sale_price = float(price or 0)
+        except (TypeError, ValueError):
+            sale_price = 0.0
+        try:
+            unit_cost = float(cost or 0)
+        except (TypeError, ValueError):
+            unit_cost = 0.0
+
+        profit = sale_price - unit_cost
+        percentage = (profit / sale_price * 100) if sale_price else 0.0
+        return profit, percentage
+
+    def _profit_cells(self, row: dict) -> list[ft.DataCell]:
+        profit, percentage = self._profit_metrics(row.get("precio"), row.get("costo"))
+        color = (
+            PALETTE["success"]
+            if profit > 0
+            else PALETTE["danger"]
+            if profit < 0
+            else PALETTE["muted"]
+        )
+        return [
+            ft.DataCell(
+                ft.Text(
+                    format_currency(row.get("costo"), self.organization_id),
+                    no_wrap=True,
+                )
+            ),
+            ft.DataCell(
+                ft.Text(
+                    format_currency(profit, self.organization_id),
+                    color=color,
+                    weight=ft.FontWeight.W_600,
+                    no_wrap=True,
+                )
+            ),
+            ft.DataCell(
+                ft.Text(
+                    f"{percentage:.1f} %".replace(".", ","),
+                    color=color,
+                    weight=ft.FontWeight.W_600,
+                    no_wrap=True,
+                )
+            ),
+        ]
+
     def refresh(self) -> None:
         term = (self.search.value or "").strip()
         if term:
@@ -513,7 +569,8 @@ class Inventario:
                     ft.DataCell(ft.Text(self._normalize_code(row["codigo"]))),
                     ft.DataCell(ft.Text(self._normalize_code(row.get("codigo_barras", "")))),
                     ft.DataCell(ft.Text(str(row["proveedor"]))),
-                    ft.DataCell(ft.Text(format_currency(row["precio"], self.organization_id))),
+                    ft.DataCell(ft.Text(format_currency(row["precio"], self.organization_id), no_wrap=True)),
+                    *self._profit_cells(row),
                     ft.DataCell(ft.Text(str(row.get("entries") or 0))),
                     ft.DataCell(ft.Text(str(row.get("exits") or 0))),
                     ft.DataCell(ft.Text(str(row["stock"]))),
